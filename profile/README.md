@@ -11,7 +11,7 @@
 
   <p>
     <a href="https://www.automatest.org/"><img src="https://img.shields.io/badge/Website-automatest.org-0060A8?style=flat-square" alt="automatest.org"></a>
-    <a href="https://shafthq.github.io/"><img src="https://img.shields.io/badge/Docs-Unified_User_Guide-00335C?style=flat-square" alt="Documentation"></a>
+    <a href="https://docs.automatest.org/"><img src="https://img.shields.io/badge/Docs-docs.automatest.org-00335C?style=flat-square" alt="Documentation"></a>
     <a href="https://automatesthq.github.io/shaft/"><img src="https://img.shields.io/badge/API-SHAFT_JavaDocs-0060A8?style=flat-square" alt="SHAFT JavaDocs"></a>
     <a href="https://www.linkedin.com/company/64714967/"><img src="https://img.shields.io/badge/LinkedIn-Automatest-00335C?style=flat-square&logo=linkedin&logoColor=white" alt="LinkedIn"></a>
     <a href="https://www.facebook.com/automatest.training"><img src="https://img.shields.io/badge/Facebook-Automatest-0060A8?style=flat-square&logo=facebook&logoColor=white" alt="Facebook"></a>
@@ -39,7 +39,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       <strong><a href="https://github.com/AutomatestHQ/shaft">SHAFT (SHAFT Engine)</a></strong><br/>
       <sub><code>Java 25 LTS</code> · <code>Selenium BiDi</code> · <code>Playwright</code> · <code>Appium</code> · <code>MCP</code></sub>
       <p>Unified zero-boilerplate E2E test automation monorepo (<code>shaft-engine</code>, <code>shaft-cli</code>, <code>shaft-mcp</code>, <code>shaft-ai</code>, <code>shaft-heal</code>, <code>shaft-bom</code>) covering Web, Mobile, API, CLI, Database, and Desktop testing with rich Allure reporting.</p>
-      <p><a href="https://github.com/AutomatestHQ/shaft">Repository</a> · <a href="https://shafthq.github.io/">Docs</a> · <a href="https://automatesthq.github.io/shaft/">JavaDocs</a></p>
+      <p><a href="https://github.com/AutomatestHQ/shaft">Repository</a> · <a href="https://docs.automatest.org/shaft/">Docs</a> · <a href="https://automatesthq.github.io/shaft/">JavaDocs</a></p>
     </td>
     <td width="33%" valign="top">
       <a href="https://github.com/AutomatestHQ/chaos-engine">
@@ -52,7 +52,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       <strong><a href="https://github.com/AutomatestHQ/chaos-engine">ChaosEngine</a></strong><br/>
       <sub><code>Python 3.14+</code> · <code>8+ Coding Hosts</code> · <code>&lt;= 9.5 KiB L0</code> · <code>Zero Telemetry</code></sub>
       <p>Provider-neutral working contract and SDLC harness (<strong>ChaosSkills</strong>, <strong>ChaosBrain</strong>, <strong>ChaosHooks</strong>, <strong>ChaosInstaller</strong>) enforcing pre-tool safety gates, persistent AST/symbol memory, and fresh-context adversarial verification.</p>
-      <p><a href="https://github.com/AutomatestHQ/chaos-engine">Repository</a> · <a href="https://shafthq.github.io/">Docs</a> · <a href="https://github.com/AutomatestHQ/chaos-engine/blob/main/ROADMAP.md">Roadmap</a></p>
+      <p><a href="https://github.com/AutomatestHQ/chaos-engine">Repository</a> · <a href="https://docs.automatest.org/chaos/">Docs</a> · <a href="https://github.com/AutomatestHQ/chaos-engine/blob/main/ROADMAP.md">Roadmap</a></p>
     </td>
     <td width="33%" valign="top">
       <a href="https://github.com/AutomatestHQ/chaos-terminal">
