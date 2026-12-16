@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1024" viewBox="0 0 2400 1024" role="img" aria-label="ChaosTerminal horizontal lockup on light">
+  <rect width="2400" height="1024" rx="96" fill="#F2F7FC"/>
+  <g id="chaosterminal-symbol" transform="translate(116 144)">
+    <rect x="0" y="0" width="736" height="736" rx="148" fill="#00335C"/>
+    <rect x="44" y="44" width="648" height="648" rx="112" fill="none" stroke="#4CC2FF" stroke-width="18" stroke-opacity="0.34"/>
+    <path d="M168 256L316 376L168 496" fill="none" stroke="#FFFFFF" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="356" y1="496" x2="520" y2="496" stroke="#FFB547" stroke-width="54" stroke-linecap="round"/>
+    <g transform="translate(492 136)">
+      <rect x="0" y="54" width="116" height="92" rx="20" fill="#0060A8" stroke="#FFFFFF" stroke-width="14"/>
+      <path d="M28 54V34C28 16 41 4 58 4C75 4 88 16 88 34V54" fill="none" stroke="#FFB547" stroke-width="16" stroke-linecap="round"/>
+      <circle cx="58" cy="100" r="13" fill="#FFB547"/>
+    </g>
+  </g>
+  <text x="936" y="502" fill="#00335C" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="144" font-weight="800" letter-spacing="4">ChaosTerminal</text>
+  <text x="942" y="648" fill="#0060A8" font-family="ui-monospace,SFMono-Regular,Menlo,DejaVu Sans Mono,monospace" font-size="64" font-weight="700" letter-spacing="12">ZERO-TRUST mTLS · 4.2</text>
+</svg>

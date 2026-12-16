@@ -1,27 +1,116 @@
-<p align="center">
+<div align="center">
   <a href="https://www.automatest.org/">
-    <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/automatest-github-hero-banner.png" alt="Automatest — Open-Source Test Automation & AI Agent Engineering" width="100%" />
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png">
+      <img alt="Automatest — Unified Test Automation, Disciplined AI Harnesses & SDET Mastery" src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png" width="100%">
+    </picture>
   </a>
-</p>
 
-Official open-source engineering and course home of **[Automatest](https://www.automatest.org/)** — unified Java 25 E2E test automation, provider-neutral AI agent engineering, zero-trust mobile developer tooling, and hands-on SDET training.
+  <br/>
+
+  <p>
+    <a href="https://www.automatest.org/"><img src="https://img.shields.io/badge/Website-automatest.org-0060A8?style=flat-square" alt="automatest.org"></a>
+    <a href="https://shafthq.github.io/"><img src="https://img.shields.io/badge/Docs-Unified_User_Guide-00335C?style=flat-square" alt="Documentation"></a>
+    <a href="https://automatesthq.github.io/shaft/"><img src="https://img.shields.io/badge/API-SHAFT_JavaDocs-0060A8?style=flat-square" alt="SHAFT JavaDocs"></a>
+    <a href="https://www.linkedin.com/company/64714967/"><img src="https://img.shields.io/badge/LinkedIn-Automatest-00335C?style=flat-square&logo=linkedin&logoColor=white" alt="LinkedIn"></a>
+    <a href="https://www.facebook.com/automatest.training"><img src="https://img.shields.io/badge/Facebook-Automatest-0060A8?style=flat-square&logo=facebook&logoColor=white" alt="Facebook"></a>
+    <a href="mailto:info@automatest.org"><img src="https://img.shields.io/badge/Contact-info%40automatest.org-474747?style=flat-square" alt="Email"></a>
+    <img src="https://img.shields.io/badge/License-MIT_Open_Source-00796B?style=flat-square" alt="MIT License">
+  </p>
+</div>
+
+Official open-source engineering and curriculum home of **[Automatest](https://www.automatest.org/)** — building production-grade E2E test automation engines, provider-neutral working contracts for AI coding agents, zero-trust mobile developer tooling, and first-principles SDET training programs since 2014.
+
+---
 
 ## Open-Source Product Suite
 
-| Product | Repository | Stack & Capabilities |
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <a href="https://github.com/AutomatestHQ/shaft">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/shaft-lockup-dark.svg">
+          <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/shaft-lockup-light.svg" alt="SHAFT Engine" width="100%">
+        </picture>
+      </a>
+      <br/><br/>
+      <strong><a href="https://github.com/AutomatestHQ/shaft">SHAFT (SHAFT Engine)</a></strong><br/>
+      <sub><code>Java 25 LTS</code> · <code>Selenium BiDi</code> · <code>Playwright</code> · <code>Appium</code> · <code>MCP</code></sub>
+      <p>Unified zero-boilerplate E2E test automation monorepo (<code>shaft-engine</code>, <code>shaft-cli</code>, <code>shaft-mcp</code>, <code>shaft-ai</code>, <code>shaft-heal</code>, <code>shaft-bom</code>) covering Web, Mobile, API, CLI, Database, and Desktop testing with rich Allure reporting.</p>
+      <p><a href="https://github.com/AutomatestHQ/shaft">Repository</a> · <a href="https://shafthq.github.io/">Docs</a> · <a href="https://automatesthq.github.io/shaft/">JavaDocs</a></p>
+    </td>
+    <td width="33%" valign="top">
+      <a href="https://github.com/AutomatestHQ/chaos-engine">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosengine-lockup-dark.svg">
+          <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosengine-lockup-light.svg" alt="ChaosEngine" width="100%">
+        </picture>
+      </a>
+      <br/><br/>
+      <strong><a href="https://github.com/AutomatestHQ/chaos-engine">ChaosEngine</a></strong><br/>
+      <sub><code>Python 3.14+</code> · <code>8+ Coding Hosts</code> · <code>&lt;= 9.5 KiB L0</code> · <code>Zero Telemetry</code></sub>
+      <p>Provider-neutral working contract and SDLC harness (<strong>ChaosSkills</strong>, <strong>ChaosBrain</strong>, <strong>ChaosHooks</strong>, <strong>ChaosInstaller</strong>) enforcing pre-tool safety gates, persistent AST/symbol memory, and fresh-context adversarial verification.</p>
+      <p><a href="https://github.com/AutomatestHQ/chaos-engine">Repository</a> · <a href="https://shafthq.github.io/">Docs</a> · <a href="https://github.com/AutomatestHQ/chaos-engine/blob/main/ROADMAP.md">Roadmap</a></p>
+    </td>
+    <td width="33%" valign="top">
+      <a href="https://github.com/AutomatestHQ/chaos-terminal">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosterminal-lockup-dark.svg">
+          <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosterminal-lockup-light.svg" alt="ChaosTerminal" width="100%">
+        </picture>
+      </a>
+      <br/><br/>
+      <strong><a href="https://github.com/AutomatestHQ/chaos-terminal">ChaosTerminal</a></strong><br/>
+      <sub><code>Android</code> · <code>Java Netty</code> · <code>mTLS 1.3 + SPKI</code> · <code>tmux / PTY</code></sub>
+      <p>Hardware-locked, MAC-bound, SPKI-pinned <strong>mTLS 1.3</strong> Android terminal and companion workstation daemon (Linux, macOS, Windows) with OIDC PKCE <code>S256</code> auth and E2EE real-time session multiplexing for mobile agentic workflows.</p>
+      <p><a href="https://github.com/AutomatestHQ/chaos-terminal">Repository</a> · <a href="https://github.com/AutomatestHQ/chaos-terminal/releases">Releases</a> · <a href="https://github.com/AutomatestHQ/chaos-terminal/tree/main/docs">ADRs</a></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 60-Second Quick Start
+
+### 1. Equip Your AI Coding Agents with ChaosEngine
+
+Install once at user level across **Claude Code**, **Codex**, **Grok CLI**, **GitHub Copilot CLI**, **OpenCode**, **Antigravity**, **Cursor**, and **Gemini CLI**, then verify host health:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.sh | sh
+chaos-engine doctor
+```
+
+### 2. Run a Fluent Web E2E Test with SHAFT Engine (Java 25)
+
+```java
+var driver = new SHAFT.GUI.WebDriver();
+try {
+    driver.browser().navigateToURL("https://www.automatest.org/")
+          .and().element().assertThat(By.tagName("h1")).isVisible();
+} finally {
+    driver.quit();
+}
+```
+
+---
+
+## SDET Academy, Curricula & Reference Targets
+
+Fundamentals come first; tools and AI accelerate what you can already engineer and verify by hand.
+
+| Repository / Program | Stack & Architecture | Purpose |
 | :--- | :--- | :--- |
-| **SHAFT** (**SHAFT Engine**) | **[AutomatestHQ/shaft](https://github.com/AutomatestHQ/shaft)** | Unified Java 25 & agentic E2E test automation monorepo (`shaft-engine`, `shaft-cli`, `shaft-mcp`, `shaft-ai`, `shaft-heal`, `shaft-bom`) across Web (Selenium BiDi + Playwright), Mobile (Appium), API, CLI, Database, and Desktop with Allure reporting. |
-| **ChaosEngine** | **[AutomatestHQ/chaos-engine](https://github.com/AutomatestHQ/chaos-engine)** | Provider-neutral AI SDLC harness (**ChaosSkills**, **ChaosBrain**, **ChaosHooks**, **ChaosInstaller**) across Claude Code, Codex, Gemini CLI, Grok CLI, GitHub Copilot, Cursor, OpenCode, and Antigravity. |
-| **ChaosTerminal** | **[AutomatestHQ/chaos-terminal](https://github.com/AutomatestHQ/chaos-terminal)** | Zero-trust hardware-bound mTLS 1.3 Android mobile terminal and companion Java 25 Netty workstation daemon for live agentic CLI sessions on the go. |
+| **[automatest-selenium-webdriver-course](https://github.com/AutomatestHQ/automatest-selenium-webdriver-course)** | `Pure Selenium 4.54` · `Java 25 LTS` · `JUnit 6.1` · `Allure 3` · `Docker Grid 4` | Flagship 60-lecture pure WebDriver curriculum: Fluent POM, Selenium Bot Pattern, Jackson 3 `record` test data, `ThreadLocal` parallel isolation, 5 timed rescue/build challenges, and a 5-job Linux/Windows/macOS CI matrix. |
+| **[automatest-shop-demo](https://github.com/AutomatestHQ/automatest-shop-demo)** | `Java 25 HttpServer` · `Zero External JARs` · `v1.0.0` | One-command self-hosted reference web shop (`java -jar automatest-shop-demo.jar`) with `/health` probes and deterministic `localStorage` state for flake-free local and Docker Grid testing. |
+| **[Automatest Leveling Up & Enterprise Advisory](https://www.automatest.org/)** | `Live Cohorts` · `AI & QE Maturity Assessment` (`Human -> Leviathan`) | Hands-on SDET upskilling cohorts, team transformation roadmaps, and standards-backed quality engineering assessments (ISTQB CTAL-TAE v2, ISO 29119, DORA, NIST AI RMF). |
 
-## Courses & Reference Applications
+---
 
-- **[AutomatestHQ/automatest-selenium-webdriver-course](https://github.com/AutomatestHQ/automatest-selenium-webdriver-course)** — Flagship pure Selenium WebDriver 4.54, Java 25 LTS & JUnit 6.1 test engineering curriculum.
-- **[AutomatestHQ/automatest-shop-demo](https://github.com/AutomatestHQ/automatest-shop-demo)** — Self-hosted zero-dependency Java 25 e-commerce reference target for deterministic UI and API automation.
+## Engineering Governance & Backwards Compatibility
 
-## Official Channels & Links
-
-- **Website & Training:** [www.automatest.org](https://www.automatest.org/)
-- **Documentation Portal:** [Unified SHAFT & ChaosEngine Docs](https://shafthq.github.io/) · [SHAFT JavaDocs](https://automatesthq.github.io/shaft/)
-- **Community & Social:** [LinkedIn](https://www.linkedin.com/company/64714967/) · [Facebook](https://www.facebook.com/automatest.training/) · [YouTube](https://www.youtube.com/@MohabMohieElDeen)
-- **Legacy Namespace Redirects:** Repositories migrated from [ShaftHQ](https://github.com/ShaftHQ) preserve permanent GitHub HTTP 301, `git`, `raw.githubusercontent.com`, and release-asset redirects.
+- **Permissive & Commercial-Safe:** Public frameworks, harnesses, and reference repositories under `AutomatestHQ` are licensed under **MIT** with zero telemetry and continuous 3-OS verification (`Ubuntu`, `Windows`, `macOS`).
+- **Permanent `ShaftHQ` Redirect Continuity:** Repositories transferred from [`ShaftHQ`](https://github.com/ShaftHQ) retain permanent server-side GitHub HTTP `301`, `git clone`, `raw.githubusercontent.com`, and issue/PR redirects, alongside `io.github.shafthq` Maven coordinate and `ChaosEngine` installer compatibility.
+- **Connect:** [www.automatest.org](https://www.automatest.org/) · [LinkedIn](https://www.linkedin.com/company/64714967/) · [Facebook Page](https://www.facebook.com/automatest.training) · [Automatest Community](https://www.facebook.com/groups/Automatest/) · [info@automatest.org](mailto:info@automatest.org)
