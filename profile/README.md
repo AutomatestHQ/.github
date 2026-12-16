@@ -103,8 +103,7 @@ Fundamentals come first; tools and AI accelerate what you can already engineer a
 
 | Repository / Program | Stack & Architecture | Purpose |
 | :--- | :--- | :--- |
-| **[automatest-selenium-webdriver-course](https://github.com/AutomatestHQ/automatest-selenium-webdriver-course)** | `Pure Selenium 4.54` · `Java 25 LTS` · `JUnit 6.1` · `Allure 3` · `Docker Grid 4` | Flagship 60-lecture pure WebDriver curriculum: Fluent POM, Selenium Bot Pattern, Jackson 3 `record` test data, `ThreadLocal` parallel isolation, 5 timed rescue/build challenges, and a 5-job Linux/Windows/macOS CI matrix. |
-| **[automatest-shop-demo](https://github.com/AutomatestHQ/automatest-shop-demo)** | `Java 25 HttpServer` · `Zero External JARs` · `v1.0.0` | One-command self-hosted reference web shop (`java -jar automatest-shop-demo.jar`) with `/health` probes and deterministic `localStorage` state for flake-free local and Docker Grid testing. |
+| **Pure Selenium WebDriver Mastery** | Flagship Pure Selenium 4, Java 25 LTS, JUnit 6 & 3-OS Grid CI training suite | *Coming Soon* |
 | **[Automatest Leveling Up & Enterprise Advisory](https://www.automatest.org/)** | `Live Cohorts` · `AI & QE Maturity Assessment` (`Human -> Leviathan`) | Hands-on SDET upskilling cohorts, team transformation roadmaps, and standards-backed quality engineering assessments (ISTQB CTAL-TAE v2, ISO 29119, DORA, NIST AI RMF). |
 
 ---
