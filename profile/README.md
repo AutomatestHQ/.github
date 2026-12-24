@@ -70,6 +70,39 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
   </tr>
 </table>
 
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="https://github.com/AutomatestHQ/chaos-control">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-control-lockup-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-control-lockup-light.svg">
+          <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-control-lockup-light.svg" alt="ChaosControl" width="100%">
+        </picture>
+      </a>
+      <br/><br/>
+      <strong><a href="https://github.com/AutomatestHQ/chaos-control">ChaosControl</a></strong><br/>
+      <sub><code>Android + Desktop</code> · <code>ECDSA-P256 / AES-256-GCM</code> · <code>MAX_APPROVALS = 1</code> · <code>MCP</code></sub>
+      <p>Zero-trust multi-device desktop &amp; mobile background execution fabric (<strong>Android VirtualDisplay</strong>, Linux <code>AT-SPI2</code>, Windows <code>UIA</code>, macOS <code>AX</code>) with owner-locked E2EE relay, two-gate approval UX, and unified MCP tool gateway.</p>
+      <p><a href="https://github.com/AutomatestHQ/chaos-control">Repository</a> · <a href="https://github.com/AutomatestHQ/chaos-control/releases">Releases</a> · <a href="https://github.com/AutomatestHQ/chaos-control/tree/main/docs">ADRs</a></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="https://github.com/AutomatestHQ/chaos-cut">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-cut-lockup-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-cut-lockup-light.svg">
+          <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-cut-lockup-light.svg" alt="ChaosCut" width="100%">
+        </picture>
+      </a>
+      <br/><br/>
+      <strong><a href="https://github.com/AutomatestHQ/chaos-cut">ChaosCut</a></strong><br/>
+      <sub><code>6 GB VRAM</code> · <code>ffmpeg</code> · <code>Remotion / Motion Canvas</code> · <code>Commercial-Safe OSS</code></sub>
+      <p>Commercial-safe, modular AI video and studio production engine for 6 GB VRAM workstations — combining brand-neutral skill pipelines, studio voice restoration, motion graphics, and Shorts/course rendering with permissive open-source models.</p>
+      <p><a href="https://github.com/AutomatestHQ/chaos-cut">Repository</a> · <a href="https://github.com/AutomatestHQ/chaos-cut/blob/main/docs/setup/INSTALL.md">Setup</a> · <a href="https://github.com/AutomatestHQ/chaos-cut/blob/main/SKILL.md">Skill Router</a></p>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## 60-Second Quick Start
