@@ -10,12 +10,12 @@
   <br/>
 
   <p>
-    <a href="https://www.automatest.org/"><img src="https://img.shields.io/badge/Website-automatest.org-0060A8?style=flat-square" alt="automatest.org"></a>
+    <a href="https://www.automatest.org/"><img src="https://img.shields.io/badge/Website-automatest.org-005596?style=flat-square" alt="automatest.org"></a>
     <a href="https://docs.automatest.org/"><img src="https://img.shields.io/badge/Docs-docs.automatest.org-00335C?style=flat-square" alt="Documentation"></a>
-    <a href="https://automatesthq.github.io/shaft/"><img src="https://img.shields.io/badge/API-SHAFT_JavaDocs-0060A8?style=flat-square" alt="SHAFT JavaDocs"></a>
+    <a href="https://automatesthq.github.io/shaft/"><img src="https://img.shields.io/badge/API-SHAFT_JavaDocs-005596?style=flat-square" alt="SHAFT JavaDocs"></a>
     <a href="https://www.linkedin.com/company/64714967/"><img src="https://img.shields.io/badge/LinkedIn-Automatest-00335C?style=flat-square&logo=linkedin&logoColor=white" alt="LinkedIn"></a>
-    <a href="https://www.facebook.com/automatest.training"><img src="https://img.shields.io/badge/Facebook-Automatest-0060A8?style=flat-square&logo=facebook&logoColor=white" alt="Facebook"></a>
-    <a href="mailto:info@automatest.org"><img src="https://img.shields.io/badge/Contact-info%40automatest.org-474747?style=flat-square" alt="Email"></a>
+    <a href="https://www.facebook.com/automatest.training"><img src="https://img.shields.io/badge/Facebook-Automatest-005596?style=flat-square&logo=facebook&logoColor=white" alt="Facebook"></a>
+    <a href="mailto:info@automatest.org"><img src="https://img.shields.io/badge/Contact-info%40automatest.org-00335C?style=flat-square" alt="Email"></a>
     <img src="https://img.shields.io/badge/License-MIT_Open_Source-00796B?style=flat-square" alt="MIT License">
   </p>
 </div>
