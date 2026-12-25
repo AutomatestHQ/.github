@@ -32,6 +32,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       <a href="https://github.com/AutomatestHQ/shaft">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/shaft-lockup-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/shaft-lockup-light.svg">
           <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/shaft-lockup-light.svg" alt="SHAFT Engine" width="100%">
         </picture>
       </a>
@@ -45,6 +46,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       <a href="https://github.com/AutomatestHQ/chaos-engine">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosengine-lockup-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosengine-lockup-light.svg">
           <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosengine-lockup-light.svg" alt="ChaosEngine" width="100%">
         </picture>
       </a>
@@ -58,6 +60,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       <a href="https://github.com/AutomatestHQ/chaos-terminal">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosterminal-lockup-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosterminal-lockup-light.svg">
           <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaosterminal-lockup-light.svg" alt="ChaosTerminal" width="100%">
         </picture>
       </a>
