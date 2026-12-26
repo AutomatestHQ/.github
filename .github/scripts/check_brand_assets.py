@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import colorsys
 import hashlib
+import json
 import math
 import re
 import struct
@@ -40,14 +41,19 @@ EXPECTED_PNG_DIMS: dict[str, tuple[int, int]] = {
     "wordmark-clean.png": (2048, 440),
 }
 
-# Immutable live-URL assets referenced externally (Gmail signatures, Organization.logo JSON-LD).
+# Pinned live-URL assets referenced externally (Gmail signatures, Organization.logo JSON-LD).
+# Re-sync only against matching automatest-brain output with an issue reference (e.g. #12).
+# sig-banner-{960x192,480x96}.png match automatest-brain@e8fedfa25840
+# brand/automatest/identity/{out,signature}/ (24521 B and 11926 B; Drive-synced).
 PINNED_PNG_SHA256: dict[str, str] = {
     "sig-mark-128.png": "dc3425e7a87ed04195ffd4eeb9b94c898897807fb9795d964ec3c1da3008bd3c",
     "sig-mark-64.png": "c8ae1b5392bda4cf2a35fc1c49c7bed495025a46b77ef365f9b95ce075ba3a31",
-    "sig-banner-960x192.png": "6ea76ac8b8cca0322f74634c933f8af0182865df333280ce6247878c52f67223",
-    "sig-banner-480x96.png": "de1f87f2c9d19059a8ec0785ffeea1ad6d06bf9823550d52a01415a5521f2e65",
+    "sig-banner-960x192.png": "bd2d9ea21a9afa8a987be8880544479783b85f71d27e5495bf2f27e681b58e00",
+    "sig-banner-480x96.png": "79ef1c821825259c60fdeae8a1b2f13cb52a4393038ae09e67a2ccacc549c957",
     "automatest-master-profile-1440.png": "d9458841ba8c811cad83674cdb56437f5a95fb692468206725b934467a5ab9df",
 }
+CROSS_REPO_SIG_BANNERS: tuple[str, ...] = ("sig-banner-960x192.png", "sig-banner-480x96.png")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 LOCKUP_W, LOCKUP_H = 2400.0, 1024.0
 COLOR_ATTRS = ("fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "solid-color", "background", "background-color")
@@ -653,17 +659,105 @@ def check_repo(root: Path) -> list[str]:
     return errors
 
 
+def _read_contained_bytes(path: Path, base: Path, label: str) -> tuple[bytes | None, str | None]:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None, f"{label}: missing or symlink"
+        if not path.resolve().is_relative_to(base):
+            return None, f"{label}: escapes repository root"
+        return path.read_bytes(), None
+    except OSError as exc:
+        return None, f"{label}: unreadable ({exc})"
+
+
+def check_brain_sig_banners(root: Path, brain_root: Path) -> list[str]:
+    """Verify hosted sig-banner PNGs match automatest-brain identity/{out,signature}/ and manifest.json."""
+    errors: list[str] = []
+    if not brain_root.is_dir():
+        return [f"brain directory missing: {brain_root}"]
+    assets = root / "profile" / "assets"
+    id_dir = brain_root / "brand" / "automatest" / "identity"
+    manifest_path = id_dir / "out" / "manifest.json"
+    manifest_entries: dict[str, dict[str, object]] = {}
+    manifest_ok = False
+    manifest_raw, m_err = _read_contained_bytes(manifest_path, brain_root, f"brain manifest ({manifest_path})")
+    if m_err is not None:
+        errors.append(m_err)
+    elif manifest_raw is not None:
+        try:
+            manifest = json.loads(manifest_raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            errors.append(f"brain manifest unreadable ({exc}): {manifest_path}")
+        else:
+            if not isinstance(manifest, dict) or not isinstance(manifest.get("assets"), list):
+                errors.append(f"brain manifest invalid structure: {manifest_path}")
+            else:
+                manifest_ok = True
+                for entry in manifest["assets"]:
+                    if not isinstance(entry, dict):
+                        continue
+                    fname = entry.get("file")
+                    if fname in CROSS_REPO_SIG_BANNERS:
+                        if fname in manifest_entries:
+                            errors.append(f"brain identity/out/manifest.json: duplicate entry for {fname}")
+                        else:
+                            manifest_entries[fname] = entry
+
+    for name in CROSS_REPO_SIG_BANNERS:
+        hosted_data, h_err = _read_contained_bytes(assets / name, root, f"profile/assets/{name}")
+        if h_err is not None or hosted_data is None:
+            errors.append(h_err or f"profile/assets/{name}: missing for cross-repo check")
+            continue
+        hosted_sha = hashlib.sha256(hosted_data).hexdigest()
+        for sub in ("out", "signature"):
+            src_data, s_err = _read_contained_bytes(id_dir / sub / name, brain_root, f"brain identity/{sub}/{name}")
+            if s_err is not None or src_data is None:
+                errors.append(s_err or f"brain identity/{sub}/{name}: missing")
+                continue
+            src_sha = hashlib.sha256(src_data).hexdigest()
+            if src_sha != hosted_sha:
+                errors.append(f"profile/assets/{name}: SHA-256 drift vs brain identity/{sub}/{name} ({hosted_sha[:12]} != {src_sha[:12]})")
+        if not manifest_ok:
+            continue
+        entry = manifest_entries.get(name)
+        if entry is None:
+            errors.append(f"brain identity/out/manifest.json: missing entry for {name}")
+            continue
+        raw_sha = entry.get("sha256")
+        if not isinstance(raw_sha, str) or not _SHA256_HEX_RE.match(raw_sha):
+            errors.append(f"brain identity/out/manifest.json: invalid sha256 for {name}")
+        elif raw_sha.lower() != hosted_sha:
+            errors.append(f"profile/assets/{name}: SHA-256 drift vs brain manifest.json ({hosted_sha[:12]} != {raw_sha.lower()[:12]})")
+        if "bytes" in entry:
+            mbytes = entry["bytes"]
+            if isinstance(mbytes, bool) or not isinstance(mbytes, int) or mbytes != len(hosted_data):
+                errors.append(f"brain identity/out/manifest.json: byte count mismatch for {name} ({mbytes!r} != {len(hosted_data)})")
+        exp_dims = EXPECTED_PNG_DIMS.get(name)
+        if exp_dims is not None:
+            for dim_key, exp_val in (("width", exp_dims[0]), ("height", exp_dims[1])):
+                if dim_key in entry:
+                    dval = entry[dim_key]
+                    if isinstance(dval, bool) or not isinstance(dval, int) or dval != exp_val:
+                        errors.append(f"brain identity/out/manifest.json: {dim_key} mismatch for {name} ({dval!r} != {exp_val})")
+    return errors
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
+    ap.add_argument("--brain-dir", type=Path, default=None, help="Optional local automatest-brain checkout to verify sig-banner SHA-256 parity.")
     args = ap.parse_args()
-    errors = check_repo(args.root.resolve())
+    repo_root = args.root.resolve()
+    errors = check_repo(repo_root)
+    if args.brain_dir is not None:
+        errors.extend(check_brain_sig_banners(repo_root, args.brain_dir.resolve()))
     if errors:
         print(f"BRAND_ASSETS_FAIL ({len(errors)}):", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
-    print("BRAND_ASSETS_PASS: SVG XML, caliber-v1, lockup clearance, palette partition, PNG integrity/pins & README refs verified.")
+    parity = "brain sig-banner parity verified" if args.brain_dir is not None else "brain sig-banner parity skipped; pass --brain-dir"
+    print(f"BRAND_ASSETS_PASS: SVG XML, caliber-v1, lockup clearance, palette partition, PNG integrity/pins & README refs verified ({parity}).")
     return 0
 
 
