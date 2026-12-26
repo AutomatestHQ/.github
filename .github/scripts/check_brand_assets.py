@@ -56,6 +56,36 @@ CROSS_REPO_SIG_BANNERS: tuple[str, ...] = ("sig-banner-960x192.png", "sig-banner
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 LOCKUP_W, LOCKUP_H = 2400.0, 1024.0
+WIDE_LOCKUP_H = 240.0
+CALIBER_CANONICAL_NAMES: dict[str, str] = {
+    "automatest": "Automatest",
+    "shaft": "SHAFT Engine",
+    "chaos-engine": "Chaos Engine",
+    "chaos-terminal": "Chaos Terminal",
+    "chaos-control": "Chaos Control",
+    "chaos-cut": "Chaos Cut",
+    "chaos-hub": "Chaos Hub",
+    "omg": "One More Game",
+}
+CALIBER_EXTRA_SVGS: dict[str, tuple[float, float, str]] = {
+    "automatest-wordmark-caliber.svg": (1120.0, 240.0, "Automatest"),
+    "omg-symbol-primary.svg": (1024.0, 1024.0, "One More Game"),
+    "omg-favicon-32.svg": (32.0, 32.0, "One More Game"),
+}
+CALIBER_FONTS_EXPECTED: tuple[str, ...] = (
+    "CaliberDisplay-SemiBold.woff2",
+    "CaliberText-Medium.woff2",
+    "CaliberText-Regular.woff2",
+)
+CORRUPT_OMITTED_FONTS: tuple[str, ...] = ("CaliberDisplay-Bold.woff2",)
+_SVG_FORBIDDEN_TAGS = frozenset({
+    "text", "script", "foreignobject", "image", "style", "use",
+    "animate", "set", "feimage", "animatetransform", "animatemotion",
+    "animatecolor", "discard", "a",
+})
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_CSS_URL_RE = re.compile(r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\s\"']+))\s*\)", re.I)
+_FONT_FACE_RE = re.compile(r"@font-face\s*\{([^}]*)\}", re.I | re.S)
 COLOR_ATTRS = ("fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "solid-color", "background", "background-color")
 _NON_PAINT_TAGS = frozenset({"title", "desc", "metadata"})
 _NON_RENDER_CONTAINERS = frozenset({"defs", "clippath", "mask", "pattern", "symbol"})
@@ -499,6 +529,138 @@ def _check_lockup_geometry(label: str, root: ET.Element, canvas_w: float, canvas
     return errors
 
 
+def _check_wide_lockup_geometry(label: str, root: ET.Element, canvas_w: float, canvas_h: float, expected_aria: str) -> list[str]:
+    errors: list[str] = []
+    if canvas_h != WIDE_LOCKUP_H:
+        errors.append(f"{label}: wide lockup height {canvas_h:g} != {int(WIDE_LOCKUP_H)}")
+    vb_raw = (root.attrib.get("viewBox") or "").strip()
+    try:
+        vb = [_finite(float(v), vb_raw) for v in re.split(r"[\s,]+", vb_raw) if v]
+    except ValueError:
+        vb = []
+    if len(vb) != 4 or vb[0] != 0.0 or vb[1] != 0.0 or abs(vb[2] - canvas_w) > 0.01 or abs(vb[3] - WIDE_LOCKUP_H) > 0.01:
+        errors.append(f"{label}: wide lockup viewBox {vb_raw!r} != '0 0 {canvas_w:g} {int(WIDE_LOCKUP_H)}'")
+    if root.attrib.get("aria-label") != expected_aria:
+        errors.append(f"{label}: aria-label {root.attrib.get('aria-label')!r} != {expected_aria!r}")
+    groups = [ch for ch in root if ch.tag.rsplit("}", 1)[-1] == "g"]
+    if len(groups) != 2:
+        return errors + [f"{label}: expected 2 <g> layers (emblem + wordmark), found {len(groups)}"]
+    try:
+        m_tile = _parse_transform(groups[0].attrib.get("transform", ""))
+        m_wm = _parse_transform(groups[1].attrib.get("transform", ""))
+    except ValueError as exc:
+        return errors + [f"{label}: {exc}"]
+    tile_rects = [ch for ch in groups[0] if ch.tag.rsplit("}", 1)[-1] == "rect"]
+    if not tile_rects:
+        return errors + [f"{label}: missing squircle tile <rect>"]
+    try:
+        tx0, _, tx1, _ = _rect_bbox(tile_rects[0], m_tile, canvas_w, canvas_h)
+        sw = _parse_num(tile_rects[0].attrib.get("stroke-width", "0"))
+        tile_right = tx1 + (sw * math.hypot(m_tile[0], m_tile[2])) / 2.0
+    except ValueError as exc:
+        return errors + [f"{label}: tile bbox error ({exc})"]
+    wm_paths = [ch for ch in groups[1] if ch.tag.rsplit("}", 1)[-1] == "path"]
+    if not wm_paths:
+        return errors + [f"{label}: missing wordmark <path>"]
+    wm_left: float | None = None
+    wm_right: float | None = None
+    for wp in wm_paths:
+        try:
+            x0, _, x1, _ = _path_bbox(wp.attrib.get("d", ""), m_wm)
+        except ValueError as exc:
+            errors.append(f"{label}: wordmark path parse failed ({exc})")
+            continue
+        wm_left = x0 if wm_left is None else min(wm_left, x0)
+        wm_right = x1 if wm_right is None else max(wm_right, x1)
+    if wm_left is None or wm_right is None:
+        errors.append(f"{label}: could not determine wordmark bounds")
+    else:
+        gap = wm_left - tile_right
+        if gap < 60.0:
+            errors.append(f"{label}: wide lockup optical gap={gap:.2f}px < 60px")
+        if wm_right > canvas_w:
+            errors.append(f"{label}: wordmark overflows canvas ({wm_right:.2f} > {canvas_w:.2f})")
+    return errors
+
+
+def _check_caliber_svg_safety(label: str, raw_text: str, root: ET.Element) -> list[str]:
+    errors: list[str] = []
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", raw_text, re.I):
+        errors.append(f"{label}: forbidden DOCTYPE/ENTITY declaration")
+    if "AUTOMA-TEST" in raw_text:
+        errors.append(f"{label}: forbidden legacy AUTOMA-TEST string")
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1].lower()
+        if tag in _SVG_FORBIDDEN_TAGS:
+            errors.append(f"{label}: forbidden SVG tag <{tag}>")
+        if tag == "path":
+            bad = {c for c in re.findall(r"[A-Za-z]", el.attrib.get("d", "")) if c not in "MLHVZmlhvz"}
+            if bad:
+                errors.append(f"{label}: non-MLHVZ path commands {sorted(bad)}")
+    return errors
+
+
+def _check_caliber_fonts(assets: Path) -> list[str]:
+    errors: list[str] = []
+    fonts_dir = assets / "fonts"
+    if not fonts_dir.is_dir():
+        return ["profile/assets/fonts: missing directory"]
+    for omitted in CORRUPT_OMITTED_FONTS:
+        if (fonts_dir / omitted).exists():
+            errors.append(f"profile/assets/fonts/{omitted}: corrupt upstream WOFF2 must remain omitted")
+    manifest_path = fonts_dir / "caliber-duo-font-manifest.json"
+    if not manifest_path.is_file():
+        return errors + ["profile/assets/fonts/caliber-duo-font-manifest.json: missing"]
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return errors + [f"profile/assets/fonts/caliber-duo-font-manifest.json: unreadable ({exc})"]
+    pending = manifest.get("pendingUpstream") if isinstance(manifest, dict) else None
+    if not isinstance(pending, dict) or not pending.get("corruptWoff2") or not pending.get("missingTtfMasters"):
+        errors.append("profile/assets/fonts/caliber-duo-font-manifest.json: missing pendingUpstream disclosures")
+    by_file: dict[str, dict[str, object]] = {}
+    for entry in (manifest.get("fonts") or []) if isinstance(manifest, dict) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("woff2"), dict):
+            w = entry["woff2"]
+            if isinstance(w.get("file"), str):
+                by_file[w["file"]] = w
+    for fname in CALIBER_FONTS_EXPECTED:
+        fpath = fonts_dir / fname
+        if not fpath.is_file():
+            errors.append(f"profile/assets/fonts/{fname}: missing")
+            continue
+        data = fpath.read_bytes()
+        if len(data) < 48 or data[:4] != b"wOF2":
+            errors.append(f"profile/assets/fonts/{fname}: invalid WOFF2 magic/length")
+            continue
+        hdr_len = struct.unpack(">I", data[8:12])[0]
+        if hdr_len != len(data):
+            errors.append(f"profile/assets/fonts/{fname}: WOFF2 header length {hdr_len} != {len(data)}")
+        meta = by_file.get(fname)
+        if not meta:
+            errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: missing entry for {fname}")
+            continue
+        if meta.get("bytes") != len(data):
+            errors.append(f"profile/assets/fonts/{fname}: byte count {len(data)} != manifest {meta.get('bytes')!r}")
+        got_sha = hashlib.sha256(data).hexdigest()
+        if meta.get("sha256") != got_sha:
+            errors.append(f"profile/assets/fonts/{fname}: sha256 {got_sha[:12]} != manifest {str(meta.get('sha256'))[:12]}")
+    css_path = fonts_dir / "caliber-duo.css"
+    if not css_path.is_file():
+        errors.append("profile/assets/fonts/caliber-duo.css: missing")
+    else:
+        css = _CSS_COMMENT_RE.sub("", css_path.read_text(encoding="utf-8"))
+        if "CaliberDisplay-Bold.woff2" in css:
+            errors.append("profile/assets/fonts/caliber-duo.css: must not declare corrupt CaliberDisplay-Bold.woff2")
+        if re.search(r"https?://", css, re.I):
+            errors.append("profile/assets/fonts/caliber-duo.css: external HTTP URLs forbidden")
+        urls = [next(g for g in m.groups() if g is not None) for m in _CSS_URL_RE.finditer(css)]
+        expected_urls = sorted(f"./{f}" for f in CALIBER_FONTS_EXPECTED)
+        if sorted(urls) != expected_urls or len(_FONT_FACE_RE.findall(css)) != len(CALIBER_FONTS_EXPECTED):
+            errors.append(f"profile/assets/fonts/caliber-duo.css: @font-face urls {sorted(urls)} != {expected_urls}")
+    return errors
+
+
 def _validate_png(path: Path) -> tuple[tuple[int, int], str]:
     data = path.read_bytes()
     if len(data) < 33 or data[:8] != PNG_SIG:
@@ -571,6 +733,23 @@ def check_repo(root: Path) -> list[str]:
     if not assets.is_dir():
         return [f"missing directory: {assets}"]
 
+    wide_lockups: dict[str, str] = {
+        f"{slug}-lockup-{theme}.svg": name
+        for slug, name in CALIBER_CANONICAL_NAMES.items()
+        for theme in ("light", "dark")
+    }
+    found_light = sorted(p.name for p in assets.glob("*-lockup-light.svg"))
+    found_dark = sorted(p.name for p in assets.glob("*-lockup-dark.svg"))
+    exp_light = sorted(f"{slug}-lockup-light.svg" for slug in CALIBER_CANONICAL_NAMES)
+    exp_dark = sorted(f"{slug}-lockup-dark.svg" for slug in CALIBER_CANONICAL_NAMES)
+    if found_light != exp_light:
+        errors.append(f"profile/assets: *-lockup-light.svg set {found_light} != {exp_light}")
+    if found_dark != exp_dark:
+        errors.append(f"profile/assets: *-lockup-dark.svg set {found_dark} != {exp_dark}")
+    for req_svg in (*wide_lockups.keys(), *CALIBER_EXTRA_SVGS.keys()):
+        if not (assets / req_svg).is_file():
+            errors.append(f"profile/assets/{req_svg}: required Caliber Duo SVG missing")
+
     svgs = sorted(assets.glob("*.svg"))
     if not svgs:
         errors.append("profile/assets: no SVG files found")
@@ -594,23 +773,27 @@ def check_repo(root: Path) -> list[str]:
             errors.append(f"{label}: non-positive width/height {canvas_w}x{canvas_h}")
             continue
         product = xml_root.attrib.get("data-product", "").casefold()
+        if not product and (svg.name.startswith("shaft-") or svg.name.startswith("chaos-")):
+            product = svg.name.split("-", 1)[0]
         is_dark = "dark" in svg.name.casefold()
         errors.extend(_audit_svg_tree(label, xml_root, product, is_dark, canvas_w, canvas_h))
 
-        if "lockup-" in svg.name:
+        if svg.name in wide_lockups:
+            errors.extend(_check_caliber_svg_safety(label, text, xml_root))
+            errors.extend(_check_wide_lockup_geometry(label, xml_root, canvas_w, canvas_h, wide_lockups[svg.name]))
+        elif svg.name in CALIBER_EXTRA_SVGS:
+            exp_w, exp_h, exp_aria = CALIBER_EXTRA_SVGS[svg.name]
+            errors.extend(_check_caliber_svg_safety(label, text, xml_root))
+            if (canvas_w, canvas_h) != (exp_w, exp_h):
+                errors.append(f"{label}: dimensions {canvas_w:g}x{canvas_h:g} != {exp_w:g}x{exp_h:g}")
+            if xml_root.attrib.get("aria-label") != exp_aria:
+                errors.append(f"{label}: aria-label {xml_root.attrib.get('aria-label')!r} != {exp_aria!r}")
+        elif svg.name in ("lockup-light.svg", "lockup-dark.svg") or "lockup-" in svg.name:
             if (canvas_w, canvas_h) != (LOCKUP_W, LOCKUP_H):
                 errors.append(f"{label}: lockup dimensions {canvas_w:g}x{canvas_h:g} != {int(LOCKUP_W)}x{int(LOCKUP_H)}")
             errors.extend(_check_lockup_geometry(label, xml_root, canvas_w, canvas_h))
 
-    for pair_a, pair_b in (
-        ("chaosengine-lockup-light.svg", "lockup-light.svg"),
-        ("chaosengine-lockup-dark.svg", "lockup-dark.svg"),
-    ):
-        pa, pb = assets / pair_a, assets / pair_b
-        if not pa.is_file() or not pb.is_file():
-            errors.append(f"profile/assets: missing paired lockup ({pair_a}, {pair_b})")
-        elif pa.read_bytes() != pb.read_bytes():
-            errors.append(f"profile/assets: {pair_a} and {pair_b} must remain byte-identical")
+    errors.extend(_check_caliber_fonts(assets))
 
     pngs = {p.name: p for p in sorted(assets.glob("*.png"))}
     for name, exp_dims in EXPECTED_PNG_DIMS.items():
@@ -641,6 +824,8 @@ def check_repo(root: Path) -> list[str]:
             errors.append(f"{doc_rel}: missing")
             continue
         dtext = doc.read_text(encoding="utf-8")
+        if "AUTOMA-TEST" in dtext:
+            errors.append(f"{doc_rel}: forbidden legacy AUTOMA-TEST string")
         errors.extend(_scan_text_legacy_hexes(doc_rel, dtext))
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
