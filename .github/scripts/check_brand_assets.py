@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import colorsys
 import hashlib
+import json
 import math
 import re
 import struct
@@ -41,13 +42,16 @@ EXPECTED_PNG_DIMS: dict[str, tuple[int, int]] = {
 }
 
 # Immutable live-URL assets referenced externally (Gmail signatures, Organization.logo JSON-LD).
+# sig-banner-{960x192,480x96}.png match automatest-brain@e8fedfa25840
+# brand/automatest/identity/{out,signature}/ (24521 B and 11926 B; Drive-synced).
 PINNED_PNG_SHA256: dict[str, str] = {
     "sig-mark-128.png": "dc3425e7a87ed04195ffd4eeb9b94c898897807fb9795d964ec3c1da3008bd3c",
     "sig-mark-64.png": "c8ae1b5392bda4cf2a35fc1c49c7bed495025a46b77ef365f9b95ce075ba3a31",
-    "sig-banner-960x192.png": "6ea76ac8b8cca0322f74634c933f8af0182865df333280ce6247878c52f67223",
-    "sig-banner-480x96.png": "de1f87f2c9d19059a8ec0785ffeea1ad6d06bf9823550d52a01415a5521f2e65",
+    "sig-banner-960x192.png": "bd2d9ea21a9afa8a987be8880544479783b85f71d27e5495bf2f27e681b58e00",
+    "sig-banner-480x96.png": "79ef1c821825259c60fdeae8a1b2f13cb52a4393038ae09e67a2ccacc549c957",
     "automatest-master-profile-1440.png": "d9458841ba8c811cad83674cdb56437f5a95fb692468206725b934467a5ab9df",
 }
+CROSS_REPO_SIG_BANNERS: tuple[str, ...] = ("sig-banner-960x192.png", "sig-banner-480x96.png")
 
 LOCKUP_W, LOCKUP_H = 2400.0, 1024.0
 COLOR_ATTRS = ("fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "solid-color", "background", "background-color")
@@ -653,11 +657,59 @@ def check_repo(root: Path) -> list[str]:
     return errors
 
 
+def check_brain_sig_banners(root: Path, brain_root: Path) -> list[str]:
+    """Verify hosted sig-banner PNGs match automatest-brain identity/{out,signature}/ and manifest.json."""
+    errors: list[str] = []
+    if not brain_root.is_dir():
+        return [f"brain directory missing: {brain_root}"]
+    assets = root / "profile" / "assets"
+    id_dir = brain_root / "brand" / "automatest" / "identity"
+    manifest_path = id_dir / "out" / "manifest.json"
+    manifest_shas: dict[str, str] = {}
+    if not manifest_path.is_file():
+        errors.append(f"brain manifest missing: {manifest_path}")
+    else:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict) or not isinstance(manifest.get("assets"), list):
+                errors.append(f"brain manifest invalid structure: {manifest_path}")
+            else:
+                for entry in manifest["assets"]:
+                    if isinstance(entry, dict) and isinstance(entry.get("file"), str) and isinstance(entry.get("sha256"), str):
+                        manifest_shas[entry["file"]] = entry["sha256"].lower()
+        except (OSError, ValueError) as exc:
+            errors.append(f"brain manifest unreadable ({exc}): {manifest_path}")
+
+    for name in CROSS_REPO_SIG_BANNERS:
+        hosted = assets / name
+        if not hosted.is_file():
+            errors.append(f"profile/assets/{name}: missing for cross-repo check")
+            continue
+        hosted_sha = hashlib.sha256(hosted.read_bytes()).hexdigest()
+        for sub in ("out", "signature"):
+            src = id_dir / sub / name
+            if not src.is_file():
+                errors.append(f"brain identity/{sub}/{name}: missing")
+                continue
+            src_sha = hashlib.sha256(src.read_bytes()).hexdigest()
+            if src_sha != hosted_sha:
+                errors.append(f"profile/assets/{name}: SHA-256 drift vs brain identity/{sub}/{name} ({hosted_sha[:12]} != {src_sha[:12]})")
+        if name not in manifest_shas:
+            errors.append(f"brain identity/out/manifest.json: missing entry for {name}")
+        elif manifest_shas[name] != hosted_sha:
+            errors.append(f"profile/assets/{name}: SHA-256 drift vs brain manifest.json ({hosted_sha[:12]} != {manifest_shas[name][:12]})")
+    return errors
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
+    ap.add_argument("--brain-dir", type=Path, default=None, help="Optional local automatest-brain checkout to verify sig-banner SHA-256 parity.")
     args = ap.parse_args()
-    errors = check_repo(args.root.resolve())
+    repo_root = args.root.resolve()
+    errors = check_repo(repo_root)
+    if args.brain_dir is not None:
+        errors.extend(check_brain_sig_banners(repo_root, args.brain_dir.resolve()))
     if errors:
         print(f"BRAND_ASSETS_FAIL ({len(errors)}):", file=sys.stderr)
         for err in errors:
