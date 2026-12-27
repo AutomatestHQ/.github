@@ -10,6 +10,7 @@ import math
 import re
 import struct
 import sys
+import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
@@ -99,8 +100,20 @@ _SVG_FORBIDDEN_TAGS = frozenset({
     "animatecolor", "discard", "a",
 })
 _CSS_URL_RE = re.compile(r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\s\"']+))\s*\)", re.I)
-_MD_URL_RE = re.compile(r"https?://[^\s\"'<>)]+", re.I)
-COLOR_ATTRS = ("fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "solid-color", "background", "background-color")
+_MD_URL_RE = re.compile(r"https?://[^\s\"'<>`)]+", re.I)
+COLOR_ATTRS = (
+    "fill",
+    "stroke",
+    "stop-color",
+    "flood-color",
+    "lighting-color",
+    "color",
+    "solid-color",
+    "background",
+    "background-color",
+    "outline",
+    "outline-color",
+)
 _NON_PAINT_TAGS = frozenset({"title", "desc", "metadata"})
 _NON_RENDER_CONTAINERS = frozenset({"defs", "clippath", "mask", "pattern", "symbol"})
 _NUM_RE = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
@@ -109,9 +122,17 @@ _TF_OP_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 _URL_FUNC_RE = re.compile(r"url\s*\([^)]*\)", re.I)
 _HEX_RE = re.compile(r"#([0-9a-fA-F]{3,8})(?![0-9a-fA-F])")
 _FUNC_COLOR_RE = re.compile(r"(rgba?|hsla?)\s*\(([^)]*)\)", re.I)
-_SHIELDS_URL_RE = re.compile(r"(?:https?:)?//img\.shields\.io/(?:badge|static/v1)[^\s\"'<>)]*", re.I)
-_ASSET_URL_RE = re.compile(r"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?//raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
-_LOCAL_ASSET_RE = re.compile(r"(?:^|[\s(\"'=/`])(?:\./)?profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
+_SHIELDS_URL_RE = re.compile(r"(?:https?:)?//img\.shields\.io/(?:badge|static/v1)[^\s\"'<>`)]*", re.I)
+_PATH_SEP_UNIT = r"(?:[/\\]|%2[fF]|%5[cC])"
+_ASSET_URL_RE = re.compile(
+    rf"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?({_PATH_SEP_UNIT}+)raw\.githubusercontent\.com({_PATH_SEP_UNIT}[^\s\"'<>`)]*)",
+    re.I,
+)
+_LOCAL_ASSET_RE = re.compile(
+    rf"(?:^|[\s(\"'=/\\`])(?:\.([/\\]))?(profile{_PATH_SEP_UNIT}[A-Za-z0-9._%/\\-]*)",
+    re.I,
+)
+_ASSETS_TAIL_RE = re.compile(rf"assets({_PATH_SEP_UNIT})(.*)", re.I)
 _HEX_BOUNDARY_CACHE: dict[str, re.Pattern[str]] = {}
 
 # Affine 2D matrix stored as (a, b, c, d, e, f) for x' = a*x + c*y + e, y' = b*x + d*y + f.
@@ -176,7 +197,8 @@ def _parse_transform(tf: str) -> Matrix:
     return mat
 
 
-_IMPORTANT_RE = re.compile(r"!\s*important\s*$", re.I)
+_CSS_WS_CHARS = " \t\r\n\f"
+_IMPORTANT_RE = re.compile(r"![ \t\r\n\f]*important[ \t\r\n\f]*$", re.I)
 
 
 def _has_active_scheme_before_ws(text: str, pos: int) -> bool:
@@ -220,9 +242,9 @@ def _parse_style_full(style: str) -> tuple[list[tuple[str, str]], list[str], str
     for item in items:
         if ":" in item:
             k, v = item.split(":", 1)
-            key = k.strip().lower()
+            key = k.strip(_CSS_WS_CHARS).lower()
             if key:
-                out.append((key, v.strip()))
+                out.append((key, v.strip(_CSS_WS_CHARS)))
     return out, all_errs, clean
 
 
@@ -232,7 +254,7 @@ def _resolve_style(items: list[tuple[str, str]]) -> dict[str, str]:
     for k, v in items:
         m = _IMPORTANT_RE.search(v)
         is_imp = m is not None
-        cleaned = (v[: m.start()] if m is not None else v).strip()
+        cleaned = (v[: m.start()] if m is not None else v).strip(_CSS_WS_CHARS)
         if not cleaned or _has_unquoted_bang(cleaned):
             continue
         if is_imp or k not in imp:
@@ -435,6 +457,54 @@ def _inside_any_tile(bbox: tuple[float, float, float, float], tiles: list[tuple[
     return any(x0 >= tx0 - 1 and y0 >= ty0 - 1 and x1 <= tx1 + 1 and y1 <= ty1 + 1 for tx0, ty0, tx1, ty1 in tiles)
 
 
+def _read_stroke_width(label: str, node: ET.Element, inh_sw: float, errors: list[str]) -> float:
+    base = max(0.0, inh_sw)
+    cur = base
+    attr_raw = node.attrib.get("stroke-width")
+    if attr_raw is not None:
+        if attr_raw.strip(_CSS_WS_CHARS).lower() == "inherit":
+            cur = base
+        else:
+            try:
+                val = _parse_num(attr_raw)
+            except ValueError:
+                errors.append(f"{label}: invalid stroke-width {attr_raw!r}")
+            else:
+                if val < 0:
+                    errors.append(f"{label}: negative stroke-width {attr_raw!r}")
+                else:
+                    cur = val
+    style_items, _, _ = _parse_style_full(node.attrib.get("style", ""))
+    has_imp = False
+    for k, v in style_items:
+        if k != "stroke-width":
+            continue
+        m = _IMPORTANT_RE.search(v)
+        is_imp = m is not None
+        cleaned = (v[: m.start()] if m is not None else v).strip(_CSS_WS_CHARS)
+        if not cleaned or _has_unquoted_bang(cleaned):
+            continue
+        if cleaned.lower() == "inherit":
+            if is_imp or not has_imp:
+                cur = base
+                if is_imp:
+                    has_imp = True
+            continue
+        try:
+            val = _parse_num(cleaned)
+        except ValueError:
+            errors.append(f"{label}: invalid stroke-width {cleaned!r}")
+            continue
+        if val < 0:
+            errors.append(f"{label}: negative stroke-width {cleaned!r}")
+            continue
+        if is_imp or not has_imp:
+            cur = val
+            if is_imp:
+                has_imp = True
+    return cur
+
+
 def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bool, canvas_w: float, canvas_h: float) -> list[str]:
     errors: list[str] = []
     white_tiles: list[tuple[float, float, float, float]] = []
@@ -487,13 +557,7 @@ def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bo
         st = _resolve_style(style_items)
         cur_fill = st.get("fill") or node.attrib.get("fill", inh_fill)
         cur_product = (node.attrib.get("data-product") or inh_product).casefold()
-        sw_raw = st.get("stroke-width") or node.attrib.get("stroke-width")
-        cur_sw = inh_sw
-        if sw_raw is not None:
-            try:
-                cur_sw = _parse_num(sw_raw)
-            except ValueError:
-                errors.append(f"{label}: invalid stroke-width {sw_raw!r}")
+        cur_sw = _read_stroke_width(label, node, inh_sw, errors)
 
         color_vals: list[str] = [v for k, v in style_items if k in COLOR_ATTRS]
         for attr in COLOR_ATTRS:
@@ -558,13 +622,7 @@ def _check_lockup_geometry(label: str, root: ET.Element, canvas_w: float, canvas
         cur_mat = _mul(mat, loc)
         cur_hidden = hidden or _is_hidden_or_translucent(node)
         st = _parse_style(node.attrib.get("style", ""))
-        sw_raw = st.get("stroke-width") or node.attrib.get("stroke-width")
-        cur_sw = inh_sw
-        if sw_raw is not None:
-            try:
-                cur_sw = _parse_num(sw_raw)
-            except ValueError:
-                errors.append(f"{label}: invalid stroke-width {sw_raw!r}")
+        cur_sw = _read_stroke_width(label, node, inh_sw, errors)
         scale_x = math.hypot(cur_mat[0], cur_mat[2])
         is_wm = in_wordmark or (tag == "g" and node.attrib.get("id") == "wordmark")
 
@@ -836,9 +894,9 @@ def _split_css_important(val: str) -> tuple[str, bool, list[str]]:
         return val, False, ["unterminated CSS url()"]
     if stack:
         return val, False, [f"unclosed CSS delimiter {stack[-1]!r}"]
-    if last_bang != -1 and val[last_bang + 1 :].strip().lower() == "important":
-        return val[:last_bang].strip(), True, []
-    return val.strip(), False, []
+    if last_bang != -1 and val[last_bang + 1 :].strip(_CSS_WS_CHARS).lower() == "important":
+        return val[:last_bang].strip(_CSS_WS_CHARS), True, []
+    return val.strip(_CSS_WS_CHARS), False, []
 
 
 def _is_valid_jetbrains_mono_value(val: str) -> bool:
@@ -1043,41 +1101,76 @@ def _check_wide_lockup_geometry(label: str, root: ET.Element, canvas_w: float, c
     if len(root) != 2 or any(ch.tag.rsplit("}", 1)[-1] != "g" for ch in root):
         return errors + [f"{label}: expected exactly 2 <g> children (emblem + wordmark)"]
     groups = list(root)
-    try:
-        m_tile = _parse_transform(groups[0].attrib.get("transform", ""))
-        m_wm = _parse_transform(groups[1].attrib.get("transform", ""))
-    except ValueError as exc:
-        return errors + [f"{label}: {exc}"]
-    tile_rects = [ch for ch in groups[0] if ch.tag.rsplit("}", 1)[-1] == "rect"]
-    if not tile_rects or _is_hidden_or_translucent(groups[0]) or _is_hidden_or_translucent(tile_rects[0]):
+    root_sw = _read_stroke_width(label, root, 0.0, errors)
+    if _is_hidden_or_translucent(groups[0]):
         return errors + [f"{label}: missing or hidden squircle tile <rect>"]
-    try:
-        rect_mat = _mul(m_tile, _parse_transform(tile_rects[0].attrib.get("transform", "")))
-        _, _, tx1, _ = _rect_bbox(tile_rects[0], rect_mat, canvas_w, canvas_h)
-        st = _parse_style(tile_rects[0].attrib.get("style", ""))
-        sw = _parse_num(st.get("stroke-width") or tile_rects[0].attrib.get("stroke-width", "0"))
-        tile_right = tx1 + (sw * math.hypot(rect_mat[0], rect_mat[2])) / 2.0
-    except ValueError as exc:
-        return errors + [f"{label}: tile bbox error ({exc})"]
-    wm_paths = [ch for ch in groups[1] if ch.tag.rsplit("}", 1)[-1] == "path"]
-    if not wm_paths or _is_hidden_or_translucent(groups[1]):
+    tile_right: float | None = None
+    found_squircle = False
+
+    def walk_emblem(node: ET.Element, mat: Matrix, inh_sw: float) -> None:
+        nonlocal tile_right, found_squircle
+        tag = node.tag.rsplit("}", 1)[-1]
+        if tag in _NON_PAINT_TAGS or tag.lower() in _NON_RENDER_CONTAINERS or _is_hidden_or_translucent(node):
+            return
+        try:
+            cur_mat = _mul(mat, _parse_transform(node.attrib.get("transform", "")))
+        except ValueError as exc:
+            errors.append(f"{label}: {exc}")
+            return
+        cur_sw = _read_stroke_width(label, node, inh_sw, errors)
+        if tag == "rect":
+            try:
+                tx0, ty0, tx1, ty1 = _rect_bbox(node, cur_mat, canvas_w, canvas_h)
+            except ValueError as exc:
+                errors.append(f"{label}: tile bbox error ({exc})")
+            else:
+                if (tx1 - tx0) >= 100.0 and (ty1 - ty0) >= 100.0:
+                    found_squircle = True
+                right = tx1 + (cur_sw * math.hypot(cur_mat[0], cur_mat[2])) / 2.0
+                tile_right = right if tile_right is None else max(tile_right, right)
+        for ch in node:
+            walk_emblem(ch, cur_mat, cur_sw)
+
+    walk_emblem(groups[0], IDENTITY, root_sw)
+    if not found_squircle or tile_right is None:
+        return errors + [f"{label}: missing or hidden squircle tile <rect>"]
+
+    if _is_hidden_or_translucent(groups[1]):
         return errors + [f"{label}: missing or hidden wordmark <path>"]
     wm_left = wm_right = wm_top = wm_bot = None
-    for wp in wm_paths:
+    saw_wm_path = False
+
+    def walk_wordmark(node: ET.Element, mat: Matrix, inh_sw: float) -> None:
+        nonlocal wm_left, wm_right, wm_top, wm_bot, saw_wm_path
+        tag = node.tag.rsplit("}", 1)[-1]
+        if tag in _NON_PAINT_TAGS or tag.lower() in _NON_RENDER_CONTAINERS or _is_hidden_or_translucent(node):
+            return
         try:
-            wp_mat = _mul(m_wm, _parse_transform(wp.attrib.get("transform", "")))
-            x0, y0, x1, y1 = _path_bbox(wp.attrib.get("d", ""), wp_mat)
-            wst = _parse_style(wp.attrib.get("style", ""))
-            wsw = _parse_num(wst.get("stroke-width") or wp.attrib.get("stroke-width", "0"))
-            pad = (wsw * math.hypot(wp_mat[0], wp_mat[2])) / 2.0
+            cur_mat = _mul(mat, _parse_transform(node.attrib.get("transform", "")))
         except ValueError as exc:
-            errors.append(f"{label}: wordmark path parse failed ({exc})")
-            continue
-        x0, x1, y0, y1 = x0 - pad, x1 + pad, y0 - pad, y1 + pad
-        wm_left = x0 if wm_left is None else min(wm_left, x0)
-        wm_right = x1 if wm_right is None else max(wm_right, x1)
-        wm_top = y0 if wm_top is None else min(wm_top, y0)
-        wm_bot = y1 if wm_bot is None else max(wm_bot, y1)
+            errors.append(f"{label}: {exc}")
+            return
+        cur_sw = _read_stroke_width(label, node, inh_sw, errors)
+        if tag == "path":
+            saw_wm_path = True
+            try:
+                x0, y0, x1, y1 = _path_bbox(node.attrib.get("d", ""), cur_mat)
+            except ValueError as exc:
+                errors.append(f"{label}: wordmark path parse failed ({exc})")
+            else:
+                pad_x = (cur_sw * math.hypot(cur_mat[0], cur_mat[2])) / 2.0
+                pad_y = (cur_sw * math.hypot(cur_mat[1], cur_mat[3])) / 2.0
+                x0, x1, y0, y1 = x0 - pad_x, x1 + pad_x, y0 - pad_y, y1 + pad_y
+                wm_left = x0 if wm_left is None else min(wm_left, x0)
+                wm_right = x1 if wm_right is None else max(wm_right, x1)
+                wm_top = y0 if wm_top is None else min(wm_top, y0)
+                wm_bot = y1 if wm_bot is None else max(wm_bot, y1)
+        for ch in node:
+            walk_wordmark(ch, cur_mat, cur_sw)
+
+    walk_wordmark(groups[1], IDENTITY, root_sw)
+    if not saw_wm_path:
+        return errors + [f"{label}: missing or hidden wordmark <path>"]
     if wm_left is None or wm_right is None or wm_top is None or wm_bot is None:
         errors.append(f"{label}: could not determine wordmark bounds")
     else:
@@ -1496,22 +1589,159 @@ def check_repo(root: Path) -> list[str]:
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
         errors.extend(_check_badge_urls(doc_rel, dtext))
+        masked = list(dtext)
         for m in _ASSET_URL_RE.finditer(dtext):
-            scheme, ref, fname = m.group(1), m.group(2), m.group(3)
-            if (scheme or "").lower() != "https" or _has_active_scheme_before_ws(dtext, m.start()):
-                errors.append(f"{doc_rel}: raw asset URL must use https:// for {fname}")
+            scheme, auth_sep, raw_tail = m.groups()
+            parsed = _parse_raw_asset_url(raw_tail)
+            if parsed is None:
+                continue
+            ref, fname, bad_prefix = parsed
+            s, e = m.span()
+            masked[s:e] = [" "] * (e - s)
+            target_label = fname or raw_tail
+            if (scheme or "").lower() != "https" or auth_sep != "//" or _has_active_scheme_before_ws(dtext, s):
+                errors.append(f"{doc_rel}: raw asset URL must use https:// for {target_label}")
             if ref != "main":
-                errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {fname}")
-            _, a_err = _read_contained_bytes(assets / fname, assets_base, f"{doc_rel}: asset {fname}")
-            if a_err is not None:
-                errors.append(f"{doc_rel}: broken asset reference {fname}")
-        for m in _LOCAL_ASSET_RE.finditer(_MD_URL_RE.sub("", dtext)):
-            fname = m.group(1)
-            _, a_err = _read_contained_bytes(assets / fname, assets_base, f"{doc_rel}: local asset {fname}")
-            if a_err is not None:
-                errors.append(f"{doc_rel}: broken local asset reference {fname}")
+                errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {target_label}")
+            if not fname:
+                if bad_prefix:
+                    errors.append(f"{doc_rel}: non-canonical asset reference {raw_tail}")
+                errors.append(f"{doc_rel}: broken asset reference {raw_tail}")
+            else:
+                errors.extend(_check_asset_ref_path(doc_rel, fname, assets, assets_base, is_local=False, bad_prefix_sep=bad_prefix))
+        for m in _MD_URL_RE.finditer(dtext):
+            s, e = m.span()
+            masked[s:e] = [" "] * (e - s)
+        for m in _LOCAL_ASSET_RE.finditer("".join(masked)):
+            dot_sep, raw_tok = m.groups()
+            parsed_local = _parse_local_asset_ref(dot_sep, raw_tok)
+            if parsed_local is None:
+                continue
+            fname, bad_prefix, display = parsed_local
+            if not fname:
+                if bad_prefix:
+                    errors.append(f"{doc_rel}: non-canonical local asset reference {display}")
+                continue
+            errors.extend(_check_asset_ref_path(doc_rel, fname, assets, assets_base, is_local=True, bad_prefix_sep=bad_prefix))
 
     return errors
+
+
+def _decode_percent_path(raw: str) -> str:
+    cur = raw
+    for _ in range(5):
+        nxt = urllib.parse.unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def _resolve_url_segments(raw_path: str) -> tuple[list[str], bool]:
+    has_pct = "%" in raw_path
+    has_bs = "\\" in raw_path
+    decoded = _decode_percent_path(raw_path.replace("\\", "/")).replace("\\", "/")
+    had_bad = has_pct or has_bs or "//" in raw_path or "%" in decoded or "\x00" in decoded
+    stack: list[str] = []
+    for part in decoded.split("/"):
+        if part == "":
+            continue
+        if part == ".":
+            had_bad = True
+            continue
+        if part == "..":
+            had_bad = True
+            if stack:
+                stack.pop()
+            continue
+        stack.append(part)
+    return stack, had_bad
+
+
+def _parse_raw_asset_url(raw_tail: str) -> tuple[str, str, bool] | None:
+    path_only = re.split(r"[?#]", raw_tail, maxsplit=1)[0]
+    norm_segs, had_bad = _resolve_url_segments(path_only)
+    if len(norm_segs) < 2 or norm_segs[0].lower() != "automatesthq" or norm_segs[1].lower() != ".github":
+        return None
+    pa_idx: int | None = None
+    for i in range(2, len(norm_segs) - 1):
+        if norm_segs[i].lower() == "profile" and norm_segs[i + 1].lower() == "assets":
+            pa_idx = i
+            break
+    if pa_idx is not None:
+        ref = "/".join(norm_segs[2:pa_idx])
+        prof_pos = path_only.lower().find("profile")
+        m_tail = _ASSETS_TAIL_RE.search(path_only, prof_pos) if prof_pos != -1 else _ASSETS_TAIL_RE.search(path_only)
+        if m_tail is not None:
+            sep_after, raw_fname = m_tail.group(1), m_tail.group(2)
+            prefix = path_only[: m_tail.start() + len("assets") + len(sep_after)]
+            bad_prefix = prefix.lower() != f"/automatesthq/.github/{ref}/profile/assets/".lower()
+            return ref, raw_fname, bad_prefix
+        return ref, "/".join(norm_segs[pa_idx + 2 :]), True
+    decoded_segs = [s for s in _decode_percent_path(path_only.replace("\\", "/")).replace("\\", "/").split("/") if s]
+    low_dec = [s.lower() for s in decoded_segs]
+    if "profile" in low_dec:
+        p_idx = low_dec.index("profile")
+        if "assets" in low_dec[p_idx + 1 :]:
+            ref = "/".join(decoded_segs[2:p_idx]) if p_idx >= 2 else ""
+            prof_pos = path_only.lower().find("profile")
+            m_tail = _ASSETS_TAIL_RE.search(path_only, prof_pos) if prof_pos != -1 else _ASSETS_TAIL_RE.search(path_only)
+            if m_tail is not None:
+                sep_after, raw_fname = m_tail.group(1), m_tail.group(2)
+                prefix = path_only[: m_tail.start() + len("assets") + len(sep_after)]
+                bad_prefix = prefix.lower() != f"/automatesthq/.github/{ref}/profile/assets/".lower()
+                return ref, raw_fname, bad_prefix
+            return ref, path_only, True
+    return None
+
+
+def _parse_local_asset_ref(dot_sep: str | None, raw_tok: str) -> tuple[str, bool, str] | None:
+    display = f".{dot_sep}{raw_tok}" if dot_sep is not None else raw_tok
+    norm_segs, _ = _resolve_url_segments(raw_tok)
+    has_norm_pa = len(norm_segs) >= 2 and norm_segs[0].lower() == "profile" and norm_segs[1].lower() == "assets"
+    decoded_segs = [s.lower() for s in _decode_percent_path(raw_tok.replace("\\", "/")).replace("\\", "/").split("/") if s]
+    has_raw_pa = len(decoded_segs) >= 2 and decoded_segs[0] == "profile" and "assets" in decoded_segs[1:]
+    if not has_norm_pa and not has_raw_pa:
+        return None
+    m_tail = _ASSETS_TAIL_RE.search(raw_tok)
+    if m_tail is not None:
+        sep_after, raw_fname = m_tail.group(1), m_tail.group(2)
+        prefix = raw_tok[: m_tail.start() + len("assets") + len(sep_after)]
+        bad_prefix = (dot_sep is not None and dot_sep != "/") or prefix.lower() != "profile/assets/"
+        return raw_fname, bad_prefix, display
+    return "/".join(norm_segs[2:]), True, display
+
+
+def _check_asset_ref_path(
+    doc_rel: str,
+    raw_fname: str,
+    assets: Path,
+    assets_base: Path,
+    *,
+    is_local: bool,
+    bad_prefix_sep: bool = False,
+) -> list[str]:
+    errs: list[str] = []
+    ref_kind = "local asset reference" if is_local else "asset reference"
+    norm = raw_fname.replace("\\", "/")
+    raw_segs = norm.split("/")
+    if bad_prefix_sep or "\\" in raw_fname or "//" in raw_fname or raw_fname.startswith("/") or raw_fname.endswith("/") or "." in raw_segs:
+        errs.append(f"{doc_rel}: non-canonical {ref_kind} {raw_fname}")
+    if "%" in raw_fname:
+        decoded = _decode_percent_path(norm).replace("\\", "/")
+        dec_segs = decoded.split("/")
+        if "%" in decoded or "\x00" in decoded or ".." in dec_segs or "." in dec_segs or decoded.startswith("/") or "//" in decoded:
+            errs.append(f"{doc_rel}: forbidden percent-encoded {ref_kind} {raw_fname}")
+        else:
+            errs.append(f"{doc_rel}: non-canonical percent-encoded {ref_kind} {raw_fname}")
+        norm = decoded
+    if "\x00" in norm or norm.startswith("/") or ".." in norm.split("/"):
+        errs.append(f"{doc_rel}: broken {ref_kind} {raw_fname}")
+        return errs
+    _, a_err = _read_contained_bytes(assets / norm, assets_base, f"{doc_rel}: {ref_kind} {raw_fname}")
+    if a_err is not None:
+        errs.append(f"{doc_rel}: broken {ref_kind} {raw_fname}")
+    return errs
 
 
 def _read_contained_bytes(path: Path, base: Path, label: str) -> tuple[bytes | None, str | None]:
@@ -1521,7 +1751,7 @@ def _read_contained_bytes(path: Path, base: Path, label: str) -> tuple[bytes | N
         if not path.resolve().is_relative_to(base):
             return None, f"{label}: escapes repository root"
         return path.read_bytes(), None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return None, f"{label}: unreadable ({exc})"
 
 
