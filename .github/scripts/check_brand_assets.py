@@ -110,7 +110,7 @@ _URL_FUNC_RE = re.compile(r"url\s*\([^)]*\)", re.I)
 _HEX_RE = re.compile(r"#([0-9a-fA-F]{3,8})(?![0-9a-fA-F])")
 _FUNC_COLOR_RE = re.compile(r"(rgba?|hsla?)\s*\(([^)]*)\)", re.I)
 _SHIELDS_URL_RE = re.compile(r"(?:https?:)?//img\.shields\.io/(?:badge|static/v1)[^\s\"'<>)]*", re.I)
-_ASSET_URL_RE = re.compile(r"(https?)://raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
+_ASSET_URL_RE = re.compile(r"(?:(https?):)?//raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
 _LOCAL_ASSET_RE = re.compile(r"(?:^|[\s(\"'=/`])(?:\./)?profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
 _HEX_BOUNDARY_CACHE: dict[str, re.Pattern[str]] = {}
 
@@ -417,7 +417,12 @@ def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bo
             errors.append(f"{label}: {exc}")
             loc = IDENTITY
         cur_mat = _mul(mat, loc)
-        st = _parse_style(node.attrib.get("style", ""))
+        style_raw = node.attrib.get("style", "")
+        style_clean, style_errs = _strip_css_comments(style_raw) if style_raw else ("", [])
+        errors.extend(f"{label} style: {ce}" for ce in style_errs)
+        if "\\" in style_clean:
+            errors.append(f"{label} style: forbidden CSS escape")
+        st = _parse_style(style_clean)
         cur_fill = st.get("fill") or node.attrib.get("fill", inh_fill)
         cur_product = (node.attrib.get("data-product") or inh_product).casefold()
         sw_raw = st.get("stroke-width") or node.attrib.get("stroke-width")
@@ -1433,7 +1438,7 @@ def check_repo(root: Path) -> list[str]:
         errors.extend(_check_badge_urls(doc_rel, dtext))
         for m in _ASSET_URL_RE.finditer(dtext):
             scheme, ref, fname = m.group(1), m.group(2), m.group(3)
-            if scheme.lower() != "https":
+            if (scheme or "").lower() != "https":
                 errors.append(f"{doc_rel}: raw asset URL must use https:// for {fname}")
             if ref != "main":
                 errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {fname}")

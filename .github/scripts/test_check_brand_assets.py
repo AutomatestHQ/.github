@@ -286,6 +286,9 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 + "![t](profile/assets/../README.md)\n"
                 + "![t2](profile/assets/fonts/CaliberDisplay-Bold.woff2/../../README.md)\n"
                 + "![h](http://raw.githubusercontent.com/AutomatestHQ/.github/dev/profile/assets/missing.png)\n"
+                + "![pr](//raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png)\n"
+                + "![pr2](//raw.githubusercontent.com/AutomatestHQ/.github/dev/profile/assets/pr-missing.png)\n"
+                + "![ftp](ftp://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-dark.png)\n"
                 + "![e](https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/fonts/CaliberDisplay-Bold.woff2/extra.png)\n"
                 + "![y](HTTPS://RAW.GITHUBUSERCONTENT.COM/automatesthq/.github/MAIN/profile/assets/hero-light.png)\n"
                 + "![z](https://img.shields.io/badge/a-b.json?colorB=06080D)\n"
@@ -299,6 +302,10 @@ class CheckBrandAssetsTests(unittest.TestCase):
             self.assertTrue(any("broken local asset reference ../README.md" in e for e in errs), errs)
             self.assertTrue(any("broken local asset reference fonts/CaliberDisplay-Bold.woff2/../../README.md" in e for e in errs), errs)
             self.assertTrue(any("must use https://" in e for e in errs), errs)
+            self.assertTrue(any("must use https:// for hero-light.png" in e for e in errs), errs)
+            self.assertTrue(any("must use https:// for pr-missing.png" in e for e in errs), errs)
+            self.assertTrue(any("must use https:// for hero-dark.png" in e for e in errs), errs)
+            self.assertTrue(any("broken asset reference pr-missing.png" in e for e in errs), errs)
             self.assertTrue(any("non-main ref 'dev'" in e for e in errs), errs)
             self.assertTrue(any("broken asset reference fonts/CaliberDisplay-Bold.woff2/extra.png" in e for e in errs), errs)
             self.assertTrue(any("non-main ref 'MAIN'" in e for e in errs), errs)
@@ -371,6 +378,25 @@ class CheckBrandAssetsTests(unittest.TestCase):
             svg.write_text(injected, encoding="utf-8")
             errs = cba.check_repo(root)
             self.assertTrue(any("forbidden CSS escape" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            injected = text.replace("</svg>", r'<rect width="10" height="10" style="fill: #\30 6080D"/></svg>')
+            svg.write_text(injected, encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("style: forbidden CSS escape" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            injected = text.replace("</svg>", '<rect width="10" height="10" style="fill: /* x */ #06080D; /* unclosed"/></svg>')
+            svg.write_text(injected, encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("style: unterminated CSS comment" in e for e in errs), errs)
+            self.assertTrue(any("#06080D" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

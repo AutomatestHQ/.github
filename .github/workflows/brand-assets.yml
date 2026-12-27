@@ -21,3 +21,5 @@ jobs:
           python-version: "3.12"
       - name: Verify SVG/PNG/Caliber v2.0 contracts
         run: python3 .github/scripts/check_brand_assets.py
+      - name: Run brand-asset validator unit tests
+        run: python3 -m unittest discover -s .github/scripts -v
