@@ -84,14 +84,22 @@ CALIBER_TTFS_EXPECTED: tuple[str, ...] = (
     "CaliberText-Medium.ttf",
     "CaliberText-Regular.ttf",
 )
+EXPECTED_MANIFEST_SCHEMA = "caliber-font-manifest/v1"
+EXPECTED_MANIFEST_VERSION = "1.0.0"
+EXPECTED_FONT_SUITE_ID = "caliber-duo-v1"
+CALIBER_FONT_SPECS: dict[str, tuple[str, str, int, str]] = {
+    "CaliberDisplay-Bold.woff2": ("Caliber Display", "Bold", 700, "CaliberDisplay-Bold.ttf"),
+    "CaliberDisplay-SemiBold.woff2": ("Caliber Display", "SemiBold", 600, "CaliberDisplay-SemiBold.ttf"),
+    "CaliberText-Medium.woff2": ("Caliber Text", "Medium", 500, "CaliberText-Medium.ttf"),
+    "CaliberText-Regular.woff2": ("Caliber Text", "Regular", 400, "CaliberText-Regular.ttf"),
+}
 _SVG_FORBIDDEN_TAGS = frozenset({
     "text", "script", "foreignobject", "image", "style", "use",
     "animate", "set", "feimage", "animatetransform", "animatemotion",
     "animatecolor", "discard", "a",
 })
-_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 _CSS_URL_RE = re.compile(r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\s\"']+))\s*\)", re.I)
-_FONT_FACE_RE = re.compile(r"@font-face\s*\{([^}]*)\}", re.I | re.S)
+_MD_URL_RE = re.compile(r"https?://[^\s\"'<>)]+", re.I)
 COLOR_ATTRS = ("fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "solid-color", "background", "background-color")
 _NON_PAINT_TAGS = frozenset({"title", "desc", "metadata"})
 _NON_RENDER_CONTAINERS = frozenset({"defs", "clippath", "mask", "pattern", "symbol"})
@@ -101,9 +109,9 @@ _TF_OP_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 _URL_FUNC_RE = re.compile(r"url\s*\([^)]*\)", re.I)
 _HEX_RE = re.compile(r"#([0-9a-fA-F]{3,8})(?![0-9a-fA-F])")
 _FUNC_COLOR_RE = re.compile(r"(rgba?|hsla?)\s*\(([^)]*)\)", re.I)
-_SHIELDS_URL_RE = re.compile(r"https?://img\.shields\.io/(?:badge|static/v1)[^\s\"'<>)]*", re.I)
-_ASSET_URL_RE = re.compile(r"https://raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+)")
-_LOCAL_ASSET_RE = re.compile(r"(?:^|[\s(\"'=])(?:\./)?profile/assets/([A-Za-z0-9._-]+)")
+_SHIELDS_URL_RE = re.compile(r"(?:https?:)?//img\.shields\.io/(?:badge|static/v1)[^\s\"'<>)]*", re.I)
+_ASSET_URL_RE = re.compile(r"(https?)://raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
+_LOCAL_ASSET_RE = re.compile(r"(?:^|[\s(\"'=/`])(?:\./)?profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
 _HEX_BOUNDARY_CACHE: dict[str, re.Pattern[str]] = {}
 
 # Affine 2D matrix stored as (a, b, c, d, e, f) for x' = a*x + c*y + e, y' = b*x + d*y + f.
@@ -392,7 +400,10 @@ def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bo
         if tag in _NON_PAINT_TAGS:
             return
         if tag.lower() == "style":
-            css = re.sub(r"/\*.*?\*/", "", "".join(node.itertext()), flags=re.S)
+            css, css_errs = _strip_css_comments("".join(node.itertext()))
+            errors.extend(f"{label} <style>: {ce}" for ce in css_errs)
+            if "\\" in css:
+                errors.append(f"{label} <style>: forbidden CSS escape")
             cols, c_errs = _normalize_colors(css)
             errors.extend(f"{label} <style>: {ce}" for ce in c_errs)
             for hx in cols:
@@ -541,10 +552,411 @@ def _check_lockup_geometry(label: str, root: ET.Element, canvas_w: float, canvas
     return errors
 
 
-_SVG_FORBIDDEN_URI_RE = re.compile(r"(?:https?://|//|data:|javascript:|vbscript:|url\s*\()", re.I)
-_CSS_BAD_RE = re.compile(r"(?:@import|https?://|//|data:|javascript:|vbscript:|\\)", re.I)
+_SVG_FORBIDDEN_URI_RE = re.compile(r"(?:https?://|//|data:|javascript:|vbscript:|file:|ftp:|url\s*\(|expression\s*\()", re.I)
+_CSS_BAD_RE = re.compile(r"(?:@import|https?://|//|data:|javascript:|vbscript:|file:|ftp:|expression\s*\(|\\)", re.I)
 _NON_XML_PI_RE = re.compile(r"<\?(?!xml(?:\s|\?))", re.I)
 _SVG_ROOT_TAG = "{http://www.w3.org/2000/svg}svg"
+_DELIM_OPEN_FOR = {")": "(", "]": "[", "}": "{"}
+_FONT_FAMILY_ITEM_RE = re.compile(r"^(?:'[^'\r\n\f]+'|" + r'"[^"\r\n\f]+"' + r"|[A-Za-z0-9_-]+(?:\s+[A-Za-z0-9_-]+)*)$")
+_JETBRAINS_MONO_RE = re.compile(r"^(?:'JetBrains Mono'|\"JetBrains Mono\")$")
+
+
+_FONT_FACE_SRC_RE = re.compile(
+    r"^url\(\s*(?:'(\./[^']+)'|\"(\./[^\"]+)\"|(\./[^)\s\"']+))\s*\)\s+format\(\s*(?:'woff2'|\"woff2\")\s*\)$",
+    re.I,
+)
+_AT_CONDITIONAL_RE = re.compile(r"^@(?:media|supports|container|layer)\b", re.I)
+
+
+def _is_unquoted_url_open(s: str, paren_idx: int) -> bool:
+    if paren_idx < 3 or s[paren_idx - 3 : paren_idx].lower() != "url":
+        return False
+    if paren_idx > 3 and (s[paren_idx - 4].isalnum() or s[paren_idx - 4] in ("_", "-")):
+        return False
+    j = paren_idx + 1
+    while j < len(s) and s[j].isspace():
+        j += 1
+    return j >= len(s) or s[j] not in ("'", '"')
+
+
+def _strip_css_comments(css: str) -> tuple[str, list[str]]:
+    """Strip CSS comments while preserving quoted strings and failing closed on syntax errors."""
+    out: list[str] = []
+    errors: list[str] = []
+    quote: str | None = None
+    in_unquoted_url = False
+    i = 0
+    n = len(css)
+    while i < n:
+        ch = css[i]
+        if in_unquoted_url:
+            if ch == "\\" and i + 1 < n:
+                step = 3 if css[i + 1] == "\r" and i + 2 < n and css[i + 2] == "\n" else 2
+                out.append(css[i : i + step])
+                i += step
+                continue
+            if ch == ")":
+                in_unquoted_url = False
+            out.append(ch)
+            i += 1
+            continue
+        if quote is not None:
+            if ch in ("\n", "\r", "\f"):
+                errors.append("unterminated CSS string literal")
+                quote = None
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "\\" and i + 1 < n:
+                step = 3 if css[i + 1] == "\r" and i + 2 < n and css[i + 2] == "\n" else 2
+                out.append(css[i : i + step])
+                i += step
+                continue
+            if ch == quote:
+                quote = None
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                errors.append("unterminated CSS comment")
+                break
+            out.append(" ")
+            i = end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "(" and _is_unquoted_url_open(css, i):
+            in_unquoted_url = True
+        out.append(ch)
+        i += 1
+    if quote is not None:
+        errors.append("unterminated CSS string literal")
+    if in_unquoted_url:
+        errors.append("unterminated CSS url()")
+    return "".join(out), errors
+
+
+def _split_css_top_level(text: str, sep: str) -> tuple[list[str], list[str]]:
+    """Split CSS text on sep strictly at top-level using a delimiter stack (no clamping)."""
+    parts: list[str] = []
+    errors: list[str] = []
+    stack: list[str] = []
+    quote: str | None = None
+    in_unquoted_url = False
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_unquoted_url:
+            if ch == "\\" and i + 1 < n:
+                i += 3 if text[i + 1] == "\r" and i + 2 < n and text[i + 2] == "\n" else 2
+                continue
+            if ch == ")":
+                if not stack or stack[-1] != "(":
+                    errors.append("unbalanced CSS delimiter ')'")
+                    return parts, errors
+                stack.pop()
+                in_unquoted_url = False
+            elif ch == "(":
+                errors.append("unexpected '(' inside unquoted CSS url()")
+                return parts, errors
+            i += 1
+            continue
+        if quote is not None:
+            if ch in ("\n", "\r", "\f"):
+                errors.append("unterminated CSS string literal")
+                return parts, errors
+            if ch == "\\" and i + 1 < n:
+                i += 3 if text[i + 1] == "\r" and i + 2 < n and text[i + 2] == "\n" else 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "(" and _is_unquoted_url_open(text, i):
+            stack.append("(")
+            in_unquoted_url = True
+        elif ch in ("(", "[", "{"):
+            stack.append(ch)
+        elif ch in (")", "]", "}"):
+            if not stack or stack[-1] != _DELIM_OPEN_FOR[ch]:
+                errors.append(f"unbalanced CSS delimiter {ch!r}")
+                return parts, errors
+            stack.pop()
+        elif ch == sep and not stack:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    if quote is not None:
+        errors.append("unterminated CSS string literal")
+    if in_unquoted_url:
+        errors.append("unterminated CSS url()")
+    if stack:
+        errors.append(f"unclosed CSS delimiter {stack[-1]!r}")
+    parts.append(text[start:])
+    return parts, errors
+
+
+def _parse_css_declaration(raw: str) -> tuple[tuple[str, str] | None, list[str]]:
+    s = raw.strip()
+    if not s:
+        return None, []
+    parts, errs = _split_css_top_level(s, ":")
+    if errs:
+        return None, errs
+    if len(parts) < 2:
+        return None, [f"malformed CSS declaration {s!r}"]
+    prop = parts[0].strip()
+    val = ":".join(parts[1:]).strip()
+    if not prop:
+        return None, [f"empty CSS property in {s!r}"]
+    return (prop, val), []
+
+
+def _split_css_important(val: str) -> tuple[str, bool, list[str]]:
+    """Strip a top-level trailing '!important' flag without matching inside quotes/parens."""
+    stack: list[str] = []
+    quote: str | None = None
+    in_unquoted_url = False
+    last_bang = -1
+    i = 0
+    n = len(val)
+    while i < n:
+        ch = val[i]
+        if in_unquoted_url:
+            if ch == "\\" and i + 1 < n:
+                i += 3 if val[i + 1] == "\r" and i + 2 < n and val[i + 2] == "\n" else 2
+                continue
+            if ch == ")":
+                if not stack or stack[-1] != "(":
+                    return val, False, ["unbalanced CSS delimiter ')'"]
+                stack.pop()
+                in_unquoted_url = False
+            elif ch == "(":
+                return val, False, ["unexpected '(' inside unquoted CSS url()"]
+            i += 1
+            continue
+        if quote is not None:
+            if ch in ("\n", "\r", "\f"):
+                return val, False, ["unterminated CSS string literal"]
+            if ch == "\\" and i + 1 < n:
+                i += 3 if val[i + 1] == "\r" and i + 2 < n and val[i + 2] == "\n" else 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "(" and _is_unquoted_url_open(val, i):
+            stack.append("(")
+            in_unquoted_url = True
+        elif ch in ("(", "[", "{"):
+            stack.append(ch)
+        elif ch in (")", "]", "}"):
+            if not stack or stack[-1] != _DELIM_OPEN_FOR[ch]:
+                return val, False, [f"unbalanced CSS delimiter {ch!r}"]
+            stack.pop()
+        elif ch == "!" and not stack:
+            last_bang = i
+        i += 1
+    if quote is not None:
+        return val, False, ["unterminated CSS string literal"]
+    if in_unquoted_url:
+        return val, False, ["unterminated CSS url()"]
+    if stack:
+        return val, False, [f"unclosed CSS delimiter {stack[-1]!r}"]
+    if last_bang != -1 and val[last_bang + 1 :].strip().lower() == "important":
+        return val[:last_bang].strip(), True, []
+    return val.strip(), False, []
+
+
+def _is_valid_jetbrains_mono_value(val: str) -> bool:
+    parts, errs = _split_css_top_level(val, ",")
+    if errs or not parts:
+        return False
+    stripped = [p.strip() for p in parts]
+    if not _JETBRAINS_MONO_RE.match(stripped[0]):
+        return False
+    return all(_FONT_FAMILY_ITEM_RE.match(p) for p in stripped[1:])
+
+
+def _scan_caliber_css(css_stripped: str) -> tuple[list[str], str, list[str]]:
+    """Scan comment-stripped CSS with a strict delimiter stack.
+
+    Returns (font_face_bodies, outside_font_face_css, errors).
+    """
+    errors: list[str] = []
+    font_face_bodies: list[str] = []
+    outside_parts: list[str] = []
+    delim_stack: list[str] = []
+    frame_stack: list[dict[str, object]] = []
+    quote: str | None = None
+    in_unquoted_url = False
+    seg_start = 0
+    outside_cursor = 0
+    winning_mono: tuple[str, bool] | None = None
+    other_mono_decls: list[tuple[str, bool, bool]] = []
+
+    def check_decl(raw: str) -> None:
+        nonlocal winning_mono
+        if not frame_stack:
+            return
+        parsed, d_errs = _parse_css_declaration(raw)
+        if d_errs:
+            errors.extend(d_errs)
+            return
+        if parsed is None:
+            return
+        prop, raw_val = parsed
+        if prop != "--caliber-font-mono":
+            return
+        val, important, imp_errs = _split_css_important(raw_val)
+        if imp_errs:
+            errors.extend(imp_errs)
+            return
+        top = frame_stack[-1]
+        if top["is_exact_top_level_root"]:
+            if winning_mono is None or important or not winning_mono[1]:
+                winning_mono = (val, important)
+        else:
+            other_mono_decls.append((val, important, bool(top["is_only_root"])))
+
+    i = 0
+    n = len(css_stripped)
+    while i < n:
+        ch = css_stripped[i]
+        if in_unquoted_url:
+            if ch == "\\" and i + 1 < n:
+                i += 3 if css_stripped[i + 1] == "\r" and i + 2 < n and css_stripped[i + 2] == "\n" else 2
+                continue
+            if ch == ")":
+                if not delim_stack or delim_stack[-1] != "(":
+                    errors.append("unbalanced CSS delimiter ')'")
+                    return font_face_bodies, "".join(outside_parts), errors
+                delim_stack.pop()
+                in_unquoted_url = False
+            elif ch == "(":
+                errors.append("unexpected '(' inside unquoted CSS url()")
+                return font_face_bodies, "".join(outside_parts), errors
+            i += 1
+            continue
+        if quote is not None:
+            if ch in ("\n", "\r", "\f"):
+                errors.append("unterminated CSS string literal")
+                return font_face_bodies, "".join(outside_parts), errors
+            if ch == "\\" and i + 1 < n:
+                i += 3 if css_stripped[i + 1] == "\r" and i + 2 < n and css_stripped[i + 2] == "\n" else 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "(" and _is_unquoted_url_open(css_stripped, i):
+            delim_stack.append("(")
+            in_unquoted_url = True
+        elif ch in ("(", "["):
+            delim_stack.append(ch)
+        elif ch in (")", "]"):
+            if not delim_stack or delim_stack[-1] != _DELIM_OPEN_FOR[ch]:
+                errors.append(f"unbalanced CSS delimiter {ch!r}")
+                return font_face_bodies, "".join(outside_parts), errors
+            delim_stack.pop()
+        elif ch == "{":
+            if delim_stack and delim_stack[-1] != "{":
+                errors.append(f"unexpected '{{' inside unclosed {delim_stack[-1]!r}")
+                return font_face_bodies, "".join(outside_parts), errors
+            sel = css_stripped[seg_start:i].strip()
+            is_ff = sel.lower() == "@font-face"
+            if is_ff and frame_stack:
+                errors.append("@font-face must be top-level")
+            is_at_conditional = bool(_AT_CONDITIONAL_RE.match(sel))
+            is_exact_root = False
+            is_only_root = False
+            if not sel.startswith("@"):
+                sel_parts, s_errs = _split_css_top_level(sel, ",")
+                if s_errs:
+                    errors.extend(s_errs)
+                elif sel_parts and all(p.strip().lower() == ":root" for p in sel_parts):
+                    is_exact_root = not frame_stack
+                    is_only_root = all(bool(f["is_at_conditional"]) for f in frame_stack)
+            delim_stack.append("{")
+            frame_stack.append({
+                "is_ff": is_ff,
+                "is_at_conditional": is_at_conditional,
+                "is_exact_top_level_root": is_exact_root,
+                "is_only_root": is_only_root,
+                "body_start": i + 1,
+                "block_start": seg_start,
+            })
+            seg_start = i + 1
+        elif ch == "}":
+            if not delim_stack or delim_stack[-1] != "{":
+                errors.append("unbalanced CSS delimiter '}'")
+                return font_face_bodies, "".join(outside_parts), errors
+            check_decl(css_stripped[seg_start:i])
+            delim_stack.pop()
+            frame = frame_stack.pop()
+            if frame["is_ff"]:
+                bstart = int(frame["block_start"])
+                ystart = int(frame["body_start"])
+                outside_parts.append(css_stripped[outside_cursor:bstart])
+                font_face_bodies.append(css_stripped[ystart:i])
+                outside_cursor = i + 1
+            seg_start = i + 1
+        elif ch == ";":
+            if delim_stack and delim_stack[-1] == "{":
+                check_decl(css_stripped[seg_start:i])
+                seg_start = i + 1
+            elif not delim_stack:
+                seg_start = i + 1
+        i += 1
+
+    if quote is not None:
+        errors.append("unterminated CSS string literal")
+    if in_unquoted_url:
+        errors.append("unterminated CSS url()")
+    if delim_stack:
+        errors.append(f"unclosed CSS delimiter {delim_stack[-1]!r}")
+    outside_parts.append(css_stripped[outside_cursor:])
+
+    if winning_mono is None:
+        errors.append("missing top-level :root --caliber-font-mono declaration")
+    elif not _is_valid_jetbrains_mono_value(winning_mono[0]):
+        errors.append(f"--caliber-font-mono must preserve 'JetBrains Mono', got {winning_mono[0]!r}")
+    else:
+        for val, important, is_only_root in other_mono_decls:
+            if not _is_valid_jetbrains_mono_value(val) and (not is_only_root or important or not winning_mono[1]):
+                errors.append(f"--caliber-font-mono override must preserve 'JetBrains Mono', got {val!r}")
+    return font_face_bodies, "".join(outside_parts), errors
+
+
+def _unquote_css_string(val: str) -> str | None:
+    s = val.strip()
+    if len(s) >= 2 and s[0] in ("'", '"') and s[-1] == s[0]:
+        q = s[0]
+        inner = s[1:-1]
+        i = 0
+        while i < len(inner):
+            if inner[i] == "\\":
+                if i + 1 >= len(inner):
+                    return None
+                i += 2
+                continue
+            if inner[i] == q:
+                return None
+            i += 1
+        return inner
+    if "'" in s or '"' in s:
+        return None
+    return s
 
 
 def _check_wide_lockup_geometry(label: str, root: ET.Element, canvas_w: float, canvas_h: float, expected_aria: str) -> list[str]:
@@ -655,27 +1067,57 @@ def _check_caliber_fonts(root: Path, assets: Path) -> list[str]:
         manifest = json.loads(manifest_raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         return errors + [f"profile/assets/fonts/caliber-duo-font-manifest.json: unreadable ({exc})"]
-    if isinstance(manifest, dict) and "pendingUpstream" in manifest:
+    if not isinstance(manifest, dict):
+        return errors + ["profile/assets/fonts/caliber-duo-font-manifest.json: root must be a JSON object"]
+    if manifest.get("schema") != EXPECTED_MANIFEST_SCHEMA:
+        errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: schema {manifest.get('schema')!r} != {EXPECTED_MANIFEST_SCHEMA!r}")
+    if manifest.get("version") != EXPECTED_MANIFEST_VERSION:
+        errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: version {manifest.get('version')!r} != {EXPECTED_MANIFEST_VERSION!r}")
+    if manifest.get("fontSuiteId") != EXPECTED_FONT_SUITE_ID:
+        errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: fontSuiteId {manifest.get('fontSuiteId')!r} != {EXPECTED_FONT_SUITE_ID!r}")
+    if "pendingUpstream" in manifest:
         errors.append("profile/assets/fonts/caliber-duo-font-manifest.json: unexpected pendingUpstream section after full v1.0.0 sync")
+    fonts_list = manifest.get("fonts")
+    if not isinstance(fonts_list, list):
+        errors.append("profile/assets/fonts/caliber-duo-font-manifest.json: fonts must be a JSON array")
+        fonts_list = []
     by_file: dict[str, dict[str, object]] = {}
     ttfs_by_file: dict[str, dict[str, object]] = {}
-    for entry in (manifest.get("fonts") or []) if isinstance(manifest, dict) else []:
-        if isinstance(entry, dict) and isinstance(entry.get("woff2"), dict):
-            w = entry["woff2"]
-            wfile = w.get("file")
-            if isinstance(wfile, str):
-                if wfile in by_file:
-                    errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: duplicate entry for {wfile}")
-                else:
-                    by_file[wfile] = w
-        if isinstance(entry, dict) and isinstance(entry.get("ttf"), dict):
-            t = entry["ttf"]
-            tfile = t.get("file")
-            if isinstance(tfile, str):
-                if tfile in ttfs_by_file:
-                    errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: duplicate entry for {tfile}")
-                else:
-                    ttfs_by_file[tfile] = t
+    for idx, entry in enumerate(fonts_list):
+        if not isinstance(entry, dict):
+            errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: fonts[{idx}] must be an object")
+            continue
+        w = entry.get("woff2")
+        t = entry.get("ttf")
+        if not isinstance(w, dict) or not isinstance(w.get("file"), str):
+            errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: fonts[{idx}] missing valid woff2.file")
+            continue
+        if not isinstance(t, dict) or not isinstance(t.get("file"), str):
+            errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: fonts[{idx}] missing valid ttf.file")
+            continue
+        wfile = w["file"]
+        tfile = t["file"]
+        spec = CALIBER_FONT_SPECS.get(wfile)
+        if spec is None:
+            errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: unexpected non-canonical font entry {wfile!r}")
+            continue
+        exp_family, exp_style, exp_weight, exp_ttf = spec
+        if tfile != exp_ttf:
+            errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: font entry {wfile!r} pairs with non-canonical ttf {tfile!r} (expected {exp_ttf!r})")
+            continue
+        if entry.get("family") != exp_family or entry.get("style") != exp_style or isinstance(entry.get("weight"), bool) or not isinstance(entry.get("weight"), int) or entry.get("weight") != exp_weight:
+            errors.append(
+                f"profile/assets/fonts/caliber-duo-font-manifest.json: font entry {wfile!r} metadata "
+                f"({entry.get('family')!r}, {entry.get('style')!r}, {entry.get('weight')!r}) != ({exp_family!r}, {exp_style!r}, {exp_weight!r})"
+            )
+        if wfile in by_file:
+            errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: duplicate entry for {wfile}")
+        else:
+            by_file[wfile] = w
+        if tfile in ttfs_by_file:
+            errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: duplicate entry for {tfile}")
+        else:
+            ttfs_by_file[tfile] = t
     for fname in CALIBER_FONTS_EXPECTED:
         data, f_err = _read_contained_bytes(fonts_dir / fname, root, f"profile/assets/fonts/{fname}")
         if f_err is not None or data is None:
@@ -720,14 +1162,24 @@ def _check_caliber_fonts(root: Path, assets: Path) -> list[str]:
         errors.append(c_err or "profile/assets/fonts/caliber-duo.css: missing")
     else:
         try:
-            css = _CSS_COMMENT_RE.sub("", css_raw.decode("utf-8"))
+            css_text = css_raw.decode("utf-8")
         except UnicodeDecodeError as exc:
             errors.append(f"profile/assets/fonts/caliber-duo.css: invalid UTF-8 ({exc})")
         else:
+            css, strip_errs = _strip_css_comments(css_text)
+            errors.extend(f"profile/assets/fonts/caliber-duo.css: {se}" for se in strip_errs)
             if _CSS_BAD_RE.search(css):
                 errors.append("profile/assets/fonts/caliber-duo.css: forbidden @import, external/active URI, or escape")
-            blocks = _FONT_FACE_RE.findall(css)
-            outside_ff = _FONT_FACE_RE.sub("", css)
+            if "automa-test" in css.casefold():
+                errors.append("profile/assets/fonts/caliber-duo.css: forbidden legacy AUTOMA-TEST string")
+            errors.extend(_scan_text_legacy_hexes("profile/assets/fonts/caliber-duo.css", css))
+            css_cols, css_c_errs = _normalize_colors(css)
+            errors.extend(f"profile/assets/fonts/caliber-duo.css: {ce}" for ce in css_c_errs)
+            for hx in css_cols:
+                if hx in BANNED_LEGACY_HEXES:
+                    errors.append(f"profile/assets/fonts/caliber-duo.css: contains banned legacy hex {hx}")
+            blocks, outside_ff, scan_errs = _scan_caliber_css(css)
+            errors.extend(f"profile/assets/fonts/caliber-duo.css: {se}" for se in scan_errs)
             if _CSS_URL_RE.search(outside_ff):
                 errors.append("profile/assets/fonts/caliber-duo.css: url() forbidden outside @font-face")
             block_urls: list[str] = []
@@ -735,15 +1187,48 @@ def _check_caliber_fonts(root: Path, assets: Path) -> list[str]:
                 found = [next(g for g in m.groups() if g is not None) for m in _CSS_URL_RE.finditer(blk)]
                 if len(found) != 1:
                     errors.append(f"profile/assets/fonts/caliber-duo.css: @font-face must declare exactly 1 url(), got {found}")
-                block_urls.extend(found)
+                    continue
+                url_val = found[0]
+                block_urls.append(url_val)
+                raw_decls, d_errs = _split_css_top_level(blk, ";")
+                if d_errs:
+                    errors.extend(f"profile/assets/fonts/caliber-duo.css: {de}" for de in d_errs)
+                    continue
+                descs: dict[str, str] = {}
+                for rd in raw_decls:
+                    parsed, p_errs = _parse_css_declaration(rd)
+                    if p_errs:
+                        errors.extend(f"profile/assets/fonts/caliber-duo.css: {pe}" for pe in p_errs)
+                        continue
+                    if parsed is None:
+                        continue
+                    k, v = parsed[0].lower(), parsed[1]
+                    if k in ("font-family", "font-weight", "font-style", "src") and k in descs:
+                        errors.append(f"profile/assets/fonts/caliber-duo.css: duplicate @font-face descriptor {k!r}")
+                    descs[k] = v
+                src_match = _FONT_FACE_SRC_RE.match(descs.get("src", "").strip())
+                src_url = next((g for g in src_match.groups() if g is not None), "") if src_match else ""
+                if not src_match or src_url != url_val:
+                    errors.append(f"profile/assets/fonts/caliber-duo.css: @font-face src must be url('./<font>.woff2') format('woff2'), got {descs.get('src')!r}")
+                fname = url_val[2:] if url_val.startswith("./") else ""
+                spec = CALIBER_FONT_SPECS.get(fname)
+                if spec is None:
+                    errors.append(f"profile/assets/fonts/caliber-duo.css: non-canonical @font-face url {url_val!r}")
+                else:
+                    exp_family, _, exp_weight, _ = spec
+                    got_family = _unquote_css_string(descs.get("font-family", ""))
+                    if got_family != exp_family or descs.get("font-weight", "").strip() != str(exp_weight) or descs.get("font-style", "").strip().lower() != "normal":
+                        errors.append(
+                            f"profile/assets/fonts/caliber-duo.css: @font-face {url_val!r} descriptor mismatch "
+                            f"(family={got_family!r}, weight={descs.get('font-weight')!r}, style={descs.get('font-style')!r})"
+                        )
             expected_urls = sorted(f"./{f}" for f in CALIBER_FONTS_EXPECTED)
             if len(blocks) != len(CALIBER_FONTS_EXPECTED) or sorted(block_urls) != expected_urls:
                 errors.append(f"profile/assets/fonts/caliber-duo.css: @font-face urls {sorted(block_urls)} != {expected_urls}")
     return errors
 
 
-def _validate_png(path: Path) -> tuple[tuple[int, int], str]:
-    data = path.read_bytes()
+def _validate_png_bytes(data: bytes) -> tuple[tuple[int, int], str]:
     if len(data) < 33 or data[:8] != PNG_SIG:
         raise ValueError("invalid PNG signature/length")
     pos = 8
@@ -798,29 +1283,38 @@ def _validate_png(path: Path) -> tuple[tuple[int, int], str]:
     return dims, hashlib.sha256(data).hexdigest()
 
 
+def _validate_png(path: Path) -> tuple[tuple[int, int], str]:
+    return _validate_png_bytes(path.read_bytes())
+
+
 def _check_badge_urls(label: str, text: str) -> list[str]:
     errors: list[str] = []
     for url in _SHIELDS_URL_RE.findall(text):
         for hx in sorted(BANNED_BADGE_HEXES):
-            pat = re.compile(rf"(?:-|(?:label)?color=(?:%23|#)?){re.escape(hx)}(?:[0-9a-f]{{2}})?(?:\.(?:svg|png)\b|[?&\"')\s]|$)", re.I)
+            pat = re.compile(rf"(?:-|(?:label)?color[AB]?=(?:%23|#)?){re.escape(hx)}(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"'#)\s]|$)", re.I)
             if pat.search(url):
                 errors.append(f"{label}: shields badge uses disallowed hex #{hx} in {url}")
     return errors
 
 
 def check_repo(root: Path) -> list[str]:
+    root = root.resolve()
     errors: list[str] = []
-    assets = root / "profile" / "assets"
-    if not assets.is_dir():
-        return [f"missing directory: {assets}"]
+    profile_dir = root / "profile"
+    if profile_dir.is_symlink() or not profile_dir.is_dir() or not profile_dir.resolve().is_relative_to(root):
+        return ["profile: missing, symlink, or escapes repo root"]
+    assets = profile_dir / "assets"
+    if assets.is_symlink() or not assets.is_dir() or not assets.resolve().is_relative_to(root):
+        return ["profile/assets: missing, symlink, or escapes repo root"]
 
     wide_lockups: dict[str, str] = {
         f"{slug}-lockup-{theme}.svg": name
         for slug, name in CALIBER_CANONICAL_NAMES.items()
         for theme in ("light", "dark")
     }
-    found_light = sorted(p.name for p in assets.glob("*-lockup-light.svg") if p.is_file() or p.is_symlink())
-    found_dark = sorted(p.name for p in assets.glob("*-lockup-dark.svg") if p.is_file() or p.is_symlink())
+    asset_files = [p for p in assets.iterdir() if p.is_file() or p.is_symlink()]
+    found_light = sorted(p.name for p in asset_files if p.name.lower().endswith("-lockup-light.svg"))
+    found_dark = sorted(p.name for p in asset_files if p.name.lower().endswith("-lockup-dark.svg"))
     exp_light = sorted(f"{slug}-lockup-light.svg" for slug in CALIBER_CANONICAL_NAMES)
     exp_dark = sorted(f"{slug}-lockup-dark.svg" for slug in CALIBER_CANONICAL_NAMES)
     if found_light != exp_light:
@@ -828,10 +1322,11 @@ def check_repo(root: Path) -> list[str]:
     if found_dark != exp_dark:
         errors.append(f"profile/assets: *-lockup-dark.svg set {found_dark} != {exp_dark}")
     for req_svg in CALIBER_EXTRA_SVGS:
-        if not (assets / req_svg).is_file():
-            errors.append(f"profile/assets/{req_svg}: required Caliber Duo SVG missing")
+        req_path = assets / req_svg
+        if req_path.is_symlink() or not req_path.is_file() or not req_path.resolve().is_relative_to(root):
+            errors.append(f"profile/assets/{req_svg}: required Caliber Duo SVG missing, symlink, or escapes repo root")
 
-    svgs = sorted(assets.glob("*.svg"))
+    svgs = sorted((p for p in assets.iterdir() if p.suffix.lower() == ".svg"), key=lambda p: p.name)
     if not svgs:
         errors.append("profile/assets: no SVG files found")
     for svg in svgs:
@@ -862,15 +1357,16 @@ def check_repo(root: Path) -> list[str]:
             errors.append(f"{label}: non-positive width/height {canvas_w}x{canvas_h}")
             continue
         canonical_product = ""
+        svg_name_cf = svg.name.casefold()
         for prefix in ("chaos-hub", "shaft", "chaos", "automatest", "omg"):
-            if svg.name.startswith(f"{prefix}-"):
+            if svg_name_cf.startswith(f"{prefix}-"):
                 canonical_product = prefix
                 break
         attr_product = xml_root.attrib.get("data-product", "").casefold()
         if canonical_product and attr_product and not (attr_product == canonical_product or attr_product.startswith(f"{canonical_product}-")):
             errors.append(f"{label}: data-product {attr_product!r} mismatches filename brand {canonical_product!r}")
         product = canonical_product or attr_product
-        is_dark = "dark" in svg.name.casefold()
+        is_dark = "dark" in svg_name_cf
         errors.extend(_audit_svg_tree(label, xml_root, product, is_dark, canvas_w, canvas_h))
 
         if svg.name in wide_lockups:
@@ -883,20 +1379,24 @@ def check_repo(root: Path) -> list[str]:
                 errors.append(f"{label}: dimensions {canvas_w:g}x{canvas_h:g} != {exp_w:g}x{exp_h:g}")
             if xml_root.attrib.get("aria-label") != exp_aria:
                 errors.append(f"{label}: aria-label {xml_root.attrib.get('aria-label')!r} != {exp_aria!r}")
-        elif svg.name in ("lockup-light.svg", "lockup-dark.svg") or "lockup-" in svg.name:
+        elif svg.name in ("lockup-light.svg", "lockup-dark.svg") or "lockup-" in svg_name_cf:
             if (canvas_w, canvas_h) != (LOCKUP_W, LOCKUP_H):
                 errors.append(f"{label}: lockup dimensions {canvas_w:g}x{canvas_h:g} != {int(LOCKUP_W)}x{int(LOCKUP_H)}")
             errors.extend(_check_lockup_geometry(label, xml_root, canvas_w, canvas_h))
 
     errors.extend(_check_caliber_fonts(root, assets))
 
-    pngs = {p.name: p for p in sorted(assets.glob("*.png"))}
+    pngs = {p.name: p for p in sorted(assets.iterdir(), key=lambda p: p.name) if p.suffix.lower() == ".png"}
     for name, exp_dims in EXPECTED_PNG_DIMS.items():
         if name not in pngs:
             errors.append(f"profile/assets/{name}: required PNG missing")
             continue
+        p_raw, p_err = _read_contained_bytes(pngs[name], root, f"profile/assets/{name}")
+        if p_err is not None or p_raw is None:
+            errors.append(p_err or f"profile/assets/{name}: unreadable")
+            continue
         try:
-            got_dims, got_sha = _validate_png(pngs[name])
+            got_dims, got_sha = _validate_png_bytes(p_raw)
         except ValueError as exc:
             errors.append(f"profile/assets/{name}: {exc}")
             continue
@@ -906,34 +1406,44 @@ def check_repo(root: Path) -> list[str]:
         if pinned_sha and got_sha != pinned_sha:
             errors.append(f"profile/assets/{name}: pinned SHA-256 changed ({got_sha[:12]} != {pinned_sha[:12]})")
 
-    hero_l = assets / "hero-light.png"
-    hero_b = assets / "automatest-github-hero-banner.png"
-    if not hero_l.is_file() or not hero_b.is_file():
-        errors.append("profile/assets: missing paired hero-light.png / automatest-github-hero-banner.png")
-    elif hero_l.read_bytes() != hero_b.read_bytes():
+    hero_l_raw, hl_err = _read_contained_bytes(assets / "hero-light.png", root, "profile/assets/hero-light.png")
+    hero_b_raw, hb_err = _read_contained_bytes(assets / "automatest-github-hero-banner.png", root, "profile/assets/automatest-github-hero-banner.png")
+    if hl_err is not None or hb_err is not None or hero_l_raw is None or hero_b_raw is None:
+        errors.append("profile/assets: missing, symlink, or unreadable paired hero-light.png / automatest-github-hero-banner.png")
+    elif hero_l_raw != hero_b_raw:
         errors.append("profile/assets: hero-light.png and automatest-github-hero-banner.png must stay byte-identical")
 
+    assets_base = assets.resolve()
     for doc_rel in ("README.md", "profile/README.md"):
         doc = root / doc_rel
-        if not doc.is_file():
-            errors.append(f"{doc_rel}: missing")
+        doc_raw, d_err = _read_contained_bytes(doc, root, doc_rel)
+        if d_err is not None or doc_raw is None:
+            errors.append(d_err or f"{doc_rel}: missing")
             continue
-        dtext = doc.read_text(encoding="utf-8")
-        if "AUTOMA-TEST" in dtext:
+        try:
+            dtext = doc_raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            errors.append(f"{doc_rel}: invalid UTF-8 ({exc})")
+            continue
+        if "automa-test" in dtext.casefold():
             errors.append(f"{doc_rel}: forbidden legacy AUTOMA-TEST string")
         errors.extend(_scan_text_legacy_hexes(doc_rel, dtext))
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
         errors.extend(_check_badge_urls(doc_rel, dtext))
         for m in _ASSET_URL_RE.finditer(dtext):
-            ref, fname = m.group(1), m.group(2)
+            scheme, ref, fname = m.group(1), m.group(2), m.group(3)
+            if scheme.lower() != "https":
+                errors.append(f"{doc_rel}: raw asset URL must use https:// for {fname}")
             if ref != "main":
                 errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {fname}")
-            if not (assets / fname).is_file():
+            _, a_err = _read_contained_bytes(assets / fname, assets_base, f"{doc_rel}: asset {fname}")
+            if a_err is not None:
                 errors.append(f"{doc_rel}: broken asset reference {fname}")
-        for m in _LOCAL_ASSET_RE.finditer(dtext):
+        for m in _LOCAL_ASSET_RE.finditer(_MD_URL_RE.sub("", dtext)):
             fname = m.group(1)
-            if not (assets / fname).is_file():
+            _, a_err = _read_contained_bytes(assets / fname, assets_base, f"{doc_rel}: local asset {fname}")
+            if a_err is not None:
                 errors.append(f"{doc_rel}: broken local asset reference {fname}")
 
     return errors
