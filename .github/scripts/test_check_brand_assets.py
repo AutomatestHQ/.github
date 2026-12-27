@@ -731,6 +731,35 @@ class CheckBrandAssetsTests(unittest.TestCase):
             errs = cba.check_repo(root)
             self.assertTrue(any("wide lockup optical gap=" in e for e in errs), errs)
 
+        # Nested <g> inside wide lockup wordmark inherits stroke-width and detects vertical pad_y overflow.
+        nested_wide = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="962.2" height="240" viewBox="0 0 962.2 240" aria-label="Automatest">'
+            '<g transform="translate(24,24) scale(0.1875)">'
+            '<rect x="16" y="16" width="992" height="992" fill="#FFFFFF" stroke-width="18"/>'
+            "</g>"
+            '<g transform="translate(283.2,170.4) scale(0.14,-0.14)">'
+            '<path d="M 100 0 L 500 0 L 500 400 L 100 400 Z"/>'
+            '<g stroke-width="1200"><path d="M 200 100 L 400 100 L 400 300 L 200 300 Z"/></g>'
+            "</g></svg>"
+        )
+        n_errs = cba._check_wide_lockup_geometry("nested-wide.svg", nested_wide, 962.2, 240.0, "Automatest")
+        self.assertTrue(any("wide lockup optical gap=" in e for e in n_errs), n_errs)
+        self.assertTrue(any("wordmark overflows canvas" in e for e in n_errs), n_errs)
+
+        # Vertical pad_y overflow with small horizontal extent (optical gap stays valid, y overflows).
+        pad_y_wide = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="962.2" height="240" viewBox="0 0 962.2 240" aria-label="Automatest">'
+            '<g transform="translate(24,24) scale(0.1875)">'
+            '<rect x="16" y="16" width="992" height="992" fill="#FFFFFF" stroke-width="18"/>'
+            "</g>"
+            '<g transform="translate(400,120) scale(0.1,1.0)">'
+            '<path stroke-width="300" d="M 0 0 L 100 0 L 100 10 L 0 10 Z"/>'
+            "</g></svg>"
+        )
+        py_errs = cba._check_wide_lockup_geometry("pady-wide.svg", pad_y_wide, 962.2, 240.0, "Automatest")
+        self.assertTrue(any("wordmark overflows canvas" in e for e in py_errs), py_errs)
+        self.assertFalse(any("wide lockup optical gap=" in e for e in py_errs), py_errs)
+
     def test_negative_stroke_width_rejected_and_clamped(self) -> None:
         # Lockup geometry: negative stroke-width cannot mask overlap or canvas overflow.
         overlap_masked = ET.fromstring(
@@ -744,6 +773,18 @@ class CheckBrandAssetsTests(unittest.TestCase):
         self.assertGreaterEqual(sum("negative stroke-width" in e for e in errs), 3, errs)
         self.assertTrue(any("lockup overlap gap=" in e for e in errs), errs)
         self.assertTrue(any("wordmark overflows canvas" in e for e in errs), errs)
+
+        # Invalid negative inline style preserves positive XML attribute or earlier style declaration.
+        fallback_svg = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 1024">'
+            '<rect x="100" y="100" width="600" height="600" fill="#FFFFFF" stroke-width="500" style="stroke-width: -1"/>'
+            '<g id="wordmark"><path d="M 800 200 L 2350 200 L 2350 600 L 800 600 Z" '
+            'style="stroke-width: 300; stroke-width: -1"/></g></svg>'
+        )
+        fb_errs = cba._check_lockup_geometry("fb.svg", fallback_svg, 2400.0, 1024.0)
+        self.assertEqual(sum("negative stroke-width '-1'" in e for e in fb_errs), 2, fb_errs)
+        self.assertTrue(any("lockup overlap gap=" in e for e in fb_errs), fb_errs)
+        self.assertTrue(any("wordmark overflows canvas" in e for e in fb_errs), fb_errs)
 
         # Wide lockup geometry: negative stroke-width on tile/wordmark cannot mask gap/overflow.
         wide_masked = ET.fromstring(
@@ -779,6 +820,14 @@ class CheckBrandAssetsTests(unittest.TestCase):
         self.assertEqual(cba._check_lockup_geometry("zero.svg", zero_ok, 2400.0, 1024.0), [])
 
     def test_md_url_normalization_percent_traversal_and_overlap_dedup(self) -> None:
+        # Linear-time regression check for _ASSET_URL_RE on pathological repeated slashes.
+        t0 = time.monotonic()
+        pathological = "//raw.githubusercontent.com/AutomatestHQ/.github/" + "/" * 5000 + "x"
+        m_lin = cba._ASSET_URL_RE.search(pathological)
+        self.assertIsNotNone(m_lin)
+        self.assertIsNone(cba._parse_raw_asset_url(m_lin.group(3)))
+        self.assertLess(time.monotonic() - t0, 0.5)
+
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_repo(Path(tmp))
             rd = root / "README.md"
@@ -787,11 +836,20 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 + "\n![bs1](https:\\\\raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png)\n"
                 + "![bs2](https:/\\raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/bs-missing.png)\n"
                 + "![bs3](\\\\raw.githubusercontent.com\\AutomatestHQ\\.github\\main\\profile\\assets\\hero-light.png)\n"
+                + "![ss1](https:/raw.githubusercontent.com/AutomatestHQ/.github/dev/profile/assets/hero-light.png)\n"
+                + "![ss2](https:%2f%2fraw.githubusercontent.com/AutomatestHQ/.github/dev/profile/assets/hero-light.png)\n"
+                + "![dot1](http://raw.githubusercontent.com/AutomatestHQ/.github/dev/profile/./assets/dot1-missing.png)\n"
+                + "![dot2](https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/foo/../assets/dot2-missing.png)\n"
+                + "![dot3](https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile%2f.%2fassets/dot3-missing.png)\n"
+                + "![dot4](https://raw.githubusercontent.com/AutomatestHQ/./.github/main/profile/assets/dot4-missing.png)\n"
+                + "![dotl1](profile/./assets/dotl1-missing.png)\n"
+                + "![dotl2](profile/foo/../assets/dotl2-missing.png)\n"
+                + "![emp](https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile//assets/)\n"
                 + "![dup1](https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile//assets/hero-light.png)\n"
                 + "![dup2](profile//assets/hero-light.png)\n"
                 + "![dup3](profile/assets//hero-light.png)\n"
                 + "![dup4](.\\profile/assets/hero-light.png)\n"
-                + "see `profile//assets/`\n"
+                + "see `profile//assets/` and `.\\profile/assets/`\n"
                 + "![pct1](profile/assets/%2f..%2fREADME.md)\n"
                 + "![pct2](profile/assets%2f..%2fREADME.md)\n"
                 + "![pct3](profile/assets/fonts%2f..%2fhero-light.png)\n"
@@ -805,18 +863,30 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errs = cba.check_repo(root)
-            self.assertEqual(sum("raw asset URL must use https:// for hero-light.png" in e for e in errs), 2, errs)
+            self.assertEqual(sum("raw asset URL must use https:// for hero-light.png" in e for e in errs), 4, errs)
+            self.assertEqual(sum("raw asset URL uses non-main ref 'dev' for hero-light.png" in e for e in errs), 2, errs)
             self.assertTrue(any("raw asset URL must use https:// for bs-missing.png" in e for e in errs), errs)
             self.assertTrue(any("broken asset reference bs-missing.png" in e for e in errs), errs)
+            # Dot-segment raw and local bypasses caught.
+            self.assertTrue(any("raw asset URL must use https:// for dot1-missing.png" in e for e in errs), errs)
+            self.assertTrue(any("raw asset URL uses non-main ref 'dev' for dot1-missing.png" in e for e in errs), errs)
+            for tag in ("dot1-missing.png", "dot2-missing.png", "dot3-missing.png", "dot4-missing.png"):
+                self.assertTrue(any(f"non-canonical asset reference {tag}" in e for e in errs), errs)
+                self.assertTrue(any(f"broken asset reference {tag}" in e for e in errs), errs)
+            for tag in ("dotl1-missing.png", "dotl2-missing.png"):
+                self.assertTrue(any(f"non-canonical local asset reference {tag}" in e for e in errs), errs)
+                self.assertTrue(any(f"broken local asset reference {tag}" in e for e in errs), errs)
+            self.assertTrue(any("broken asset reference /AutomatestHQ/.github/main/profile//assets/" in e for e in errs), errs)
             # Deduplication: raw URLs must NOT also be reported as local asset references.
             self.assertFalse(any("broken local asset reference bs-missing.png" in e for e in errs), errs)
             self.assertTrue(any("broken asset reference pr-dedup-missing.png" in e for e in errs), errs)
             self.assertFalse(any("broken local asset reference pr-dedup-missing.png" in e for e in errs), errs)
-            # Non-canonical duplicate slashes & backslashes rejected.
-            self.assertGreaterEqual(sum("non-canonical asset reference hero-light.png" in e for e in errs), 2, errs)
-            self.assertGreaterEqual(sum("non-canonical local asset reference hero-light.png" in e for e in errs), 2, errs)
+            # Non-canonical duplicate slashes & backslashes rejected (exact counts verify dedup of dup1).
+            self.assertEqual(sum("non-canonical asset reference hero-light.png" in e for e in errs), 2, errs)
+            self.assertEqual(sum("non-canonical local asset reference hero-light.png" in e for e in errs), 2, errs)
             self.assertTrue(any("non-canonical local asset reference /hero-light.png" in e for e in errs), errs)
             self.assertTrue(any("non-canonical local asset reference profile//assets/" in e for e in errs), errs)
+            self.assertTrue(any("non-canonical local asset reference .\\profile/assets/" in e for e in errs), errs)
             # Percent-encoded traversal & null-byte rejected cleanly.
             self.assertTrue(any("forbidden percent-encoded local asset reference %2f..%2fREADME.md" in e for e in errs), errs)
             self.assertTrue(any("forbidden percent-encoded local asset reference ..%2fREADME.md" in e for e in errs), errs)
@@ -874,8 +944,12 @@ class CheckBrandAssetsTests(unittest.TestCase):
             self.assertEqual(sum("banned legacy hex #06080D" in e for e in errs), 3, errs)
 
         wf_path = REPO_ROOT / ".github" / "workflows" / "brand-assets.yml"
-        wf_text = wf_path.read_text(encoding="utf-8")
-        self.assertIn("if: ${{ !cancelled() }}", wf_text)
+        wf_lines = [line.rstrip() for line in wf_path.read_text(encoding="utf-8").splitlines()]
+        step_idx = next(
+            i for i, ln in enumerate(wf_lines) if ln.strip() == "- name: Run brand-asset validator unit tests"
+        )
+        self.assertEqual(wf_lines[step_idx + 1].strip(), "if: ${{ !cancelled() }}")
+        self.assertEqual(wf_lines[step_idx + 2].strip(), "run: python3 -m unittest discover -s .github/scripts -v")
 
 
 if __name__ == "__main__":
