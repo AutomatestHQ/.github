@@ -481,6 +481,9 @@ class CheckBrandAssetsTests(unittest.TestCase):
         self.assertEqual(cba._resolve_style([("fill", "#00335C !important"), ("fill", "!important")]), {"fill": "#00335C"})
         self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "!important !important")]), {"fill": "#00335C"})
         self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "#FFFFFF !important !important")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "#FFFFFF !important x")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "!foo")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("content", '"hi!"')]), {"content": '"hi!"'})
         self.assertEqual(cba._resolve_style([("fill", "#00335C !important"), ("fill", "#FFFFFF !important")]), {"fill": "#FFFFFF"})
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -507,6 +510,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
             f"http://evil.com/{base_url}",
             f"javascript:&#10;{base_url}",
             f"http://evil.com?{base_url}",
+            f"http://evil.com@{base_url}",
         ):
             with self.subTest(smuggled=smuggled):
                 m = cba._ASSET_URL_RE.search(smuggled)
@@ -519,7 +523,8 @@ class CheckBrandAssetsTests(unittest.TestCase):
             rd.write_text(
                 rd.read_text(encoding="utf-8")
                 + f"\nSee banner:\n{base_url}\n"
-                + f"https://www.automatest.org/\n{base_url}\n",
+                + f"https://www.automatest.org/\n{base_url}\n"
+                + f"http://example.com\n{base_url}\n",
                 encoding="utf-8",
             )
             self.assertEqual(cba.check_repo(root), [])
@@ -534,6 +539,9 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 + f"![p1](http://evil.com/{base_url})\n"
                 + f'<a href="javascript:\n{base_url}">x</a>\n'
                 + f'<a href="javascript://\n{base_url}">x</a>\n'
+                + f'<a href="javascript:\n {base_url}">x</a>\n'
+                + f'<a href="javascript: {base_url}">x</a>\n'
+                + f'<a href="data:text/html, {base_url}">x</a>\n'
                 + f'<a href="data:text/html,\n{base_url}">x</a>\n'
                 + "![loc](profile/assets/root-missing.png)\n"
                 + "![badge](https://img.shields.io/badge/a-b?color=06080D)\n"
@@ -541,7 +549,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errs = cba.check_repo(root)
-            self.assertEqual(sum("README.md: raw asset URL must use https:// for hero-light.png" in e for e in errs), 6, errs)
+            self.assertEqual(sum("README.md: raw asset URL must use https:// for hero-light.png" in e for e in errs), 9, errs)
             self.assertTrue(any("README.md: broken local asset reference root-missing.png" in e for e in errs), errs)
             self.assertTrue(any("README.md: shields badge uses disallowed hex #06080D" in e for e in errs), errs)
             self.assertTrue(any("README.md: parent Automatest doc must not contain #526378" in e for e in errs), errs)
@@ -629,6 +637,19 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(cba.check_repo(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "automatest-lockup-light.svg"
+            text = svg.read_text(encoding="utf-8")
+            idx = text.rfind("<path ")
+            self.assertNotEqual(idx, -1)
+            svg.write_text(
+                text[:idx] + '<path style="stroke-width: 200 !important; stroke-width: 0" ' + text[idx + len("<path ") :],
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("wide lockup optical gap=" in e or "wordmark overflows canvas" in e for e in errs), errs)
 
     def test_inline_style_inert_comment_backslash_and_quoted_backslash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

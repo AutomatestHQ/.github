@@ -110,7 +110,7 @@ _URL_FUNC_RE = re.compile(r"url\s*\([^)]*\)", re.I)
 _HEX_RE = re.compile(r"#([0-9a-fA-F]{3,8})(?![0-9a-fA-F])")
 _FUNC_COLOR_RE = re.compile(r"(rgba?|hsla?)\s*\(([^)]*)\)", re.I)
 _SHIELDS_URL_RE = re.compile(r"(?:https?:)?//img\.shields\.io/(?:badge|static/v1)[^\s\"'<>)]*", re.I)
-_ASSET_URL_RE = re.compile(r"(?:(?<![A-Za-z0-9+.:,/;?#%\\-])(https?):)?//raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
+_ASSET_URL_RE = re.compile(r"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?//raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
 _LOCAL_ASSET_RE = re.compile(r"(?:^|[\s(\"'=/`])(?:\./)?profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
 _HEX_BOUNDARY_CACHE: dict[str, re.Pattern[str]] = {}
 
@@ -179,8 +179,8 @@ def _parse_transform(tf: str) -> Matrix:
 _IMPORTANT_RE = re.compile(r"!\s*important\s*$", re.I)
 
 
-def _has_active_scheme_before_ctrl(text: str, pos: int) -> bool:
-    if pos <= 0 or text[pos - 1] not in "\r\n\t":
+def _has_active_scheme_before_ws(text: str, pos: int) -> bool:
+    if pos <= 0 or text[pos - 1] not in " \t\r\n":
         return False
     i = pos
     while i > 0 and text[i - 1] in " \t\r\n":
@@ -188,7 +188,26 @@ def _has_active_scheme_before_ctrl(text: str, pos: int) -> bool:
     j = i
     while j > 0 and text[j - 1] not in " \t\r\n\"'<>()`":
         j -= 1
-    return text[j:i].lower().startswith(("javascript:", "vbscript:", "data:", "file:", "ftp:", "http:"))
+    return text[j:i].lower().startswith(("javascript:", "vbscript:", "data:"))
+
+
+def _has_unquoted_bang(val: str) -> bool:
+    quote: str | None = None
+    i = 0
+    while i < len(val):
+        ch = val[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < len(val):
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "!":
+            return True
+        i += 1
+    return False
 
 
 def _parse_style_full(style: str) -> tuple[list[tuple[str, str]], list[str], str]:
@@ -214,7 +233,7 @@ def _resolve_style(items: list[tuple[str, str]]) -> dict[str, str]:
         m = _IMPORTANT_RE.search(v)
         is_imp = m is not None
         cleaned = (v[: m.start()] if m is not None else v).strip()
-        if not cleaned or _IMPORTANT_RE.search(cleaned):
+        if not cleaned or _has_unquoted_bang(cleaned):
             continue
         if is_imp or k not in imp:
             out[k] = cleaned
@@ -1479,7 +1498,7 @@ def check_repo(root: Path) -> list[str]:
         errors.extend(_check_badge_urls(doc_rel, dtext))
         for m in _ASSET_URL_RE.finditer(dtext):
             scheme, ref, fname = m.group(1), m.group(2), m.group(3)
-            if (scheme or "").lower() != "https" or _has_active_scheme_before_ctrl(dtext, m.start()):
+            if (scheme or "").lower() != "https" or _has_active_scheme_before_ws(dtext, m.start()):
                 errors.append(f"{doc_rel}: raw asset URL must use https:// for {fname}")
             if ref != "main":
                 errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {fname}")
