@@ -548,6 +548,9 @@ def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bo
                 errors.extend(_check_color_token(f"{label} <style>", hx, inh_product))
                 if is_dark and hx == "#00335C":
                     errors.append(f"{label} <style>: dark SVG must not set #00335C in CSS")
+            cur_sw = _read_stroke_width(label, node, inh_sw, errors)
+            for ch in node:
+                walk(ch, mat, inh_fill, cur_sw, inh_product)
             return
         try:
             loc = _parse_transform(node.attrib.get("transform", ""))

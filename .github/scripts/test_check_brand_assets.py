@@ -950,6 +950,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
         step_idx = next(
             i for i, ln in enumerate(wf_lines) if ln.strip() == "- name: Run brand-asset validator unit tests"
         )
+        self.assertLess(setup_idx, step_idx)
         self.assertEqual(
             wf_lines[step_idx + 1].strip(),
             "if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}",
@@ -979,12 +980,20 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "non-finite"):
                     cba._parse_num(raw)
 
-        # End-to-end via check_repo: underscore in stroke-width and SVG width.
+        # End-to-end via check_repo: underscore in stroke-width, inline style stroke-width, and SVG width.
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_repo(Path(tmp))
             svg = root / "profile" / "assets" / "symbol-primary.svg"
             text = svg.read_text(encoding="utf-8")
             svg.write_text(text.replace("</svg>", '<rect width="10" height="10" stroke-width="1_0"/></svg>'), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertEqual(sum("invalid stroke-width '1_0'" in e for e in errs), 1, errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(text.replace("</svg>", '<rect width="10" height="10" style="stroke-width: 1_0"/></svg>'), encoding="utf-8")
             errs = cba.check_repo(root)
             self.assertEqual(sum("invalid stroke-width '1_0'" in e for e in errs), 1, errs)
 
@@ -1019,6 +1028,23 @@ class CheckBrandAssetsTests(unittest.TestCase):
             self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_two), 1, errs_two)
             self.assertEqual(sum("negative stroke-width '-2'" in e for e in errs_two), 1, errs_two)
 
+            # Identical offending value on two distinct elements must stay count == 2 (no global string dedup).
+            svg.write_text(
+                base.replace('stroke-width="16"', 'stroke-width="-1"', 1).replace('stroke-width="12"', 'stroke-width="-1"', 1),
+                encoding="utf-8",
+            )
+            errs_same = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_same), 2, errs_same)
+
+            # P1 regression: <style> itself and child elements inside <style> are audited for stroke-width.
+            svg.write_text(base.replace("</svg>", '<style stroke-width="-1"></style></svg>'), encoding="utf-8")
+            errs_style_self = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_style_self), 1, errs_style_self)
+
+            svg.write_text(base.replace("</svg>", '<style><rect stroke-width="-1"/></style></svg>'), encoding="utf-8")
+            errs_style_child = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_style_child), 1, errs_style_child)
+
             # Fallback positive stroke-width still triggers overlap detection while reporting error once.
             svg.write_text(
                 base.replace('stroke-width="16"', 'stroke-width="800" style="stroke-width: -1"', 1),
@@ -1051,6 +1077,16 @@ class CheckBrandAssetsTests(unittest.TestCase):
             self.assertEqual(sum("negative stroke-width" in e for e in errs_two), 2, errs_two)
             self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_two), 1, errs_two)
             self.assertEqual(sum("negative stroke-width '-2'" in e for e in errs_two), 1, errs_two)
+
+            # Identical offending value on two distinct elements must stay count == 2 (no global string dedup).
+            svg.write_text(
+                base.replace('stroke-width="18"', 'stroke-width="-1"', 1).replace(
+                    '<path fill="#F8FAFC"', '<path stroke-width="-1" fill="#F8FAFC"', 1
+                ),
+                encoding="utf-8",
+            )
+            errs_same = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_same), 2, errs_same)
 
             # Fallback positive stroke-width still triggers optical gap detection while reporting error once.
             svg.write_text(
