@@ -5,7 +5,9 @@ import json
 import shutil
 import sys
 import tempfile
+import time
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -464,6 +466,213 @@ class CheckBrandAssetsTests(unittest.TestCase):
             )
             errs = cba.check_repo(root)
             self.assertTrue(any("missing or hidden squircle tile" in e for e in errs), errs)
+
+    def test_resolve_style_empty_bare_important_and_linear_regex(self) -> None:
+        self.assertFalse(cba._IMPORTANT_RE.pattern.startswith(r"\s*"))
+        t0 = time.monotonic()
+        self.assertIsNone(cba._IMPORTANT_RE.search(" " * 50000))
+        self.assertLess(time.monotonic() - t0, 0.5)
+
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "   ")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "!important")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "  !  IMPORTANT  ")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "!important"), ("fill", "#00335C")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C !important"), ("fill", "!important")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "!important !important")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "#FFFFFF !important !important")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "#FFFFFF !important x")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C"), ("fill", "!foo")]), {"fill": "#00335C"})
+        self.assertEqual(cba._resolve_style([("content", '"hi!"')]), {"content": '"hi!"'})
+        self.assertEqual(cba._resolve_style([("fill", "#00335C !important"), ("fill", "#FFFFFF !important")]), {"fill": "#FFFFFF"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "lockup-dark.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace(
+                    "</svg>",
+                    '<rect x="0" y="0" width="1000" height="400" style="fill: #00335C; fill: ; fill: !important"/>'
+                    '<rect x="0" y="0" width="1000" height="400" style="fill: !important; fill: #00335C"/>'
+                    "</svg>",
+                ),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertEqual(sum("#00335C background slab" in e for e in errs), 2, errs)
+
+    def test_asset_url_lookbehind_and_root_readme(self) -> None:
+        base_url = "https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png"
+        for smuggled in (
+            f"javascript:{base_url}",
+            f"data:text/html,{base_url}",
+            f"http://evil.com/{base_url}",
+            f"javascript:&#10;{base_url}",
+            f"http://evil.com?{base_url}",
+            f"http://evil.com@{base_url}",
+        ):
+            with self.subTest(smuggled=smuggled):
+                m = cba._ASSET_URL_RE.search(smuggled)
+                self.assertIsNotNone(m)
+                self.assertIsNone(m.group(1))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            rd = root / "README.md"
+            rd.write_text(
+                rd.read_text(encoding="utf-8")
+                + f"\nSee banner:\n{base_url}\n"
+                + f"https://www.automatest.org/\n{base_url}\n"
+                + f"http://example.com\n{base_url}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            rd = root / "README.md"
+            rd.write_text(
+                rd.read_text(encoding="utf-8")
+                + f"\n![js1](javascript:{base_url})\n"
+                + f"![d1](data:text/html,{base_url})\n"
+                + f"![p1](http://evil.com/{base_url})\n"
+                + f'<a href="javascript:\n{base_url}">x</a>\n'
+                + f'<a href="javascript://\n{base_url}">x</a>\n'
+                + f'<a href="javascript:\n {base_url}">x</a>\n'
+                + f'<a href="javascript: {base_url}">x</a>\n'
+                + f'<a href="data:text/html, {base_url}">x</a>\n'
+                + f'<a href="data:text/html,\n{base_url}">x</a>\n'
+                + "![loc](profile/assets/root-missing.png)\n"
+                + "![badge](https://img.shields.io/badge/a-b?color=06080D)\n"
+                + "legacy #526378\n",
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertEqual(sum("README.md: raw asset URL must use https:// for hero-light.png" in e for e in errs), 9, errs)
+            self.assertTrue(any("README.md: broken local asset reference root-missing.png" in e for e in errs), errs)
+            self.assertTrue(any("README.md: shields badge uses disallowed hex #06080D" in e for e in errs), errs)
+            self.assertTrue(any("README.md: parent Automatest doc must not contain #526378" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            (root / "README.md").write_bytes(b"\xff\xfeinvalid")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("README.md: invalid UTF-8" in e for e in errs), errs)
+
+    def test_rect_bbox_direct(self) -> None:
+        node = ET.fromstring(
+            '<rect x="1" y="2" width="10" height="20" '
+            'style="x: /* c */ 10px !important; x: 99; y: 20px; width: 100%; height: 50px; height: ; height: !important"/>'
+        )
+        mat = cba._parse_transform("translate(5, 10) scale(2, 1)")
+        self.assertEqual(cba._rect_bbox(node, mat, 200.0, 100.0), (25.0, 30.0, 425.0, 80.0))
+
+        bad = ET.fromstring('<rect x="0" y="0" style="width: NaN; height: 10"/>')
+        with self.assertRaises(ValueError):
+            cba._rect_bbox(bad, cba.IDENTITY, 200.0, 100.0)
+
+    def test_check_lockup_geometry_direct_and_stroke_width_important(self) -> None:
+        good = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 1024">'
+            '<rect x="100" y="100" width="600" height="600" fill="#FFFFFF" '
+            'style="stroke-width: 4 !important; stroke-width: 800; stroke-width: !important"/>'
+            '<g id="wordmark"><path d="M 800 200 L 1800 200 L 1800 600 L 800 600 Z" '
+            'style="stroke-width: 4 !important; stroke-width: 800"/></g>'
+            "</svg>"
+        )
+        self.assertEqual(cba._check_lockup_geometry("good.svg", good, 2400.0, 1024.0), [])
+
+        overlap_tile = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 1024">'
+            '<rect x="100" y="100" width="600" height="600" fill="#FFFFFF" '
+            'style="stroke-width: 400 !important; stroke-width: 0"/>'
+            '<g id="wordmark"><path d="M 800 200 L 1800 200 L 1800 600 L 800 600 Z"/></g>'
+            "</svg>"
+        )
+        errs_tile = cba._check_lockup_geometry("tile.svg", overlap_tile, 2400.0, 1024.0)
+        self.assertTrue(any("lockup overlap gap=" in e for e in errs_tile), errs_tile)
+
+        overlap_wm = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 1024">'
+            '<rect x="100" y="100" width="600" height="600" fill="#FFFFFF"/>'
+            '<g id="wordmark"><path d="M 800 200 L 2350 200 L 2350 600 L 800 600 Z" '
+            'style="stroke-width: 300 !important; stroke-width: 0"/></g>'
+            "</svg>"
+        )
+        errs_wm = cba._check_lockup_geometry("wm.svg", overlap_wm, 2400.0, 1024.0)
+        self.assertTrue(any("lockup overlap gap=" in e for e in errs_wm), errs_wm)
+        self.assertTrue(any("wordmark overflows canvas" in e for e in errs_wm), errs_wm)
+
+        bad_meta = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none">'
+            '<rect x="100" y="100" width="600" height="600" style="fill: #FFFFFF; display: /* x */ none"/>'
+            '<text x="2500" style="text-anchor: end !important; text-anchor: start">X</text>'
+            "</svg>"
+        )
+        errs_meta = cba._check_lockup_geometry("meta.svg", bad_meta, 2400.0, 1024.0)
+        self.assertTrue(any("lockup viewBox" in e for e in errs_meta), errs_meta)
+        self.assertTrue(any("preserveAspectRatio" in e for e in errs_meta), errs_meta)
+        self.assertTrue(any("unsupported <text text-anchor='end'>" in e for e in errs_meta), errs_meta)
+        self.assertTrue(any("starts outside canvas" in e for e in errs_meta), errs_meta)
+        self.assertTrue(any("could not determine lockup emblem/wordmark bounds" in e for e in errs_meta), errs_meta)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "automatest-lockup-light.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace('fill="#FFFFFF"', 'fill="#FFFFFF" style="stroke-width: 200 !important; stroke-width: 0"', 1),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("wide lockup optical gap=" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "automatest-lockup-light.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace('fill="#FFFFFF"', 'fill="#FFFFFF" style="stroke-width: 2 !important; stroke-width: 200"', 1),
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "automatest-lockup-light.svg"
+            text = svg.read_text(encoding="utf-8")
+            idx = text.rfind("<path ")
+            self.assertNotEqual(idx, -1)
+            svg.write_text(
+                text[:idx] + '<path style="stroke-width: 200 !important; stroke-width: 0" ' + text[idx + len("<path ") :],
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("wide lockup optical gap=" in e or "wordmark overflows canvas" in e for e in errs), errs)
+
+    def test_inline_style_inert_comment_backslash_and_quoted_backslash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace("</svg>", r'<rect width="10" height="10" style="fill: /* \ */ #FFFFFF"/></svg>'),
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace("</svg>", r'''<rect width="10" height="10" style="content: '\\'; fill: #FFFFFF"/></svg>'''),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("style: forbidden CSS escape" in e for e in errs), errs)
+            self.assertFalse(any("unterminated CSS string" in e for e in errs), errs)
 
 
 if __name__ == "__main__":
