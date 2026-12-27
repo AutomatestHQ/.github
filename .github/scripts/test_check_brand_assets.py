@@ -289,6 +289,9 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 + "![pr](//raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png)\n"
                 + "![pr2](//raw.githubusercontent.com/AutomatestHQ/.github/dev/profile/assets/pr-missing.png)\n"
                 + "![ftp](ftp://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-dark.png)\n"
+                + "![nh](nothttps://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png)\n"
+                + "![xh](x-https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png)\n"
+                + "![js](javascript://%0ahttps://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.png)\n"
                 + "![e](https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/fonts/CaliberDisplay-Bold.woff2/extra.png)\n"
                 + "![y](HTTPS://RAW.GITHUBUSERCONTENT.COM/automatesthq/.github/MAIN/profile/assets/hero-light.png)\n"
                 + "![z](https://img.shields.io/badge/a-b.json?colorB=06080D)\n"
@@ -301,12 +304,13 @@ class CheckBrandAssetsTests(unittest.TestCase):
             self.assertTrue(any("broken local asset reference backticked-missing.png" in e for e in errs), errs)
             self.assertTrue(any("broken local asset reference ../README.md" in e for e in errs), errs)
             self.assertTrue(any("broken local asset reference fonts/CaliberDisplay-Bold.woff2/../../README.md" in e for e in errs), errs)
-            self.assertTrue(any("must use https://" in e for e in errs), errs)
-            self.assertTrue(any("must use https:// for hero-light.png" in e for e in errs), errs)
+            self.assertTrue(any("must use https:// for missing.png" in e for e in errs), errs)
+            self.assertGreaterEqual(sum("must use https:// for hero-light.png" in e for e in errs), 4, errs)
             self.assertTrue(any("must use https:// for pr-missing.png" in e for e in errs), errs)
             self.assertTrue(any("must use https:// for hero-dark.png" in e for e in errs), errs)
             self.assertTrue(any("broken asset reference pr-missing.png" in e for e in errs), errs)
-            self.assertTrue(any("non-main ref 'dev'" in e for e in errs), errs)
+            self.assertTrue(any("non-main ref 'dev' for missing.png" in e for e in errs), errs)
+            self.assertTrue(any("non-main ref 'dev' for pr-missing.png" in e for e in errs), errs)
             self.assertTrue(any("broken asset reference fonts/CaliberDisplay-Bold.woff2/extra.png" in e for e in errs), errs)
             self.assertTrue(any("non-main ref 'MAIN'" in e for e in errs), errs)
             self.assertGreaterEqual(sum("disallowed hex #06080D" in e for e in errs), 3, errs)
@@ -397,6 +401,69 @@ class CheckBrandAssetsTests(unittest.TestCase):
             errs = cba.check_repo(root)
             self.assertTrue(any("style: unterminated CSS comment" in e for e in errs), errs)
             self.assertTrue(any("#06080D" in e for e in errs), errs)
+
+    def test_inline_style_comment_quote_and_duplicate_decl_bypasses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace("</svg>", '<rect width="10" height="10" style="fill: #06080D !important; fill: #FFFFFF"/></svg>'),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("#06080D" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "lockup-dark.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace(
+                    "</svg>",
+                    '<rect x="0" y="0" width="600" height="600" style="fill: /* a */ #FFFFFF; display: /* b */ none"/>'
+                    '<rect x="0" y="0" width="550" height="200" fill="#00335C"/></svg>',
+                ),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("#00335C background slab" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "lockup-dark.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace(
+                    "</svg>",
+                    '<rect x="0" y="0" width="1000" height="400" style="fill: #00335C; content: \'a; fill: none; b\'"/>'
+                    '<rect x="0" y="0" width="600" height="600" style="fill: #00335C !important; fill: #FFFFFF"/></svg>',
+                ),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertEqual(sum("#00335C background slab" in e for e in errs), 2, errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "lockup-dark.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace("</svg>", '<rect x="0" y="0" width="10" height="10" style="fill: #FFFFFF; stroke-width: /* ok */ 2"/></svg>'),
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "automatest-lockup-light.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(
+                text.replace('fill="#FFFFFF"', 'style="fill: #FFFFFF; visibility: /* x */ hidden"', 1),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("missing or hidden squircle tile" in e for e in errs), errs)
 
 
 if __name__ == "__main__":
