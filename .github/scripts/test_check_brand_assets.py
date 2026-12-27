@@ -64,10 +64,11 @@ class CheckBrandAssetsTests(unittest.TestCase):
             mpath, manifest = _load_manifest(root)
             manifest["fonts"][0]["ttf"]["file"] = "CaliberDisplay-SemiBold.ttf"
             manifest["fonts"][1]["weight"] = True
+            manifest["fonts"][2]["weight"] = 500.0
             mpath.write_text(json.dumps(manifest), encoding="utf-8")
             errs = cba.check_repo(root)
             self.assertTrue(any("pairs with non-canonical ttf" in e for e in errs), errs)
-            self.assertTrue(any("metadata" in e for e in errs), errs)
+            self.assertEqual(sum("metadata" in e for e in errs), 2, errs)
 
     def test_manifest_validates_schema_version_suite_id(self) -> None:
         for key, bad_val in (
@@ -115,6 +116,43 @@ class CheckBrandAssetsTests(unittest.TestCase):
         _, unclosed_url = cba._strip_css_comments(".a { background: url(foo.png")
         self.assertTrue(any("unterminated CSS url" in e for e in unclosed_url))
 
+        url_with_slash_star, u_errs = cba._strip_css_comments(".a { background: url(x/*); fill: #06080D; background: url(*/); }")
+        self.assertEqual(u_errs, [])
+        self.assertIn("fill: #06080D;", url_with_slash_star)
+
+        self.assertFalse(cba._is_unquoted_url_open("éurl(x)", 4))
+
+    def test_css_font_face_src_local_and_non_src_url_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            css_path = root / "profile" / "assets" / "fonts" / "caliber-duo.css"
+            base = css_path.read_text(encoding="utf-8")
+            css_path.write_text(
+                base.replace(
+                    "src: url('./CaliberDisplay-Bold.woff2') format('woff2');",
+                    "src: local('Comic Sans MS'), url('./CaliberDisplay-Bold.woff2') format('truetype');",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("@font-face src must be" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            css_path = root / "profile" / "assets" / "fonts" / "caliber-duo.css"
+            base = css_path.read_text(encoding="utf-8")
+            css_path.write_text(
+                base.replace(
+                    "src: url('./CaliberDisplay-Bold.woff2') format('woff2');",
+                    "font-display: url('./CaliberDisplay-Bold.woff2'); src: local('Arial');",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("@font-face src must be" in e for e in errs), errs)
+
     def test_css_font_face_brace_in_string_and_descriptor_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_repo(Path(tmp))
@@ -142,6 +180,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
             "@media all { :root { --caliber-font-mono: 'IBM Plex Mono'; } } :root { --caliber-font-mono: 'JetBrains Mono' !important; }",
             ":root { --caliber-font-mono: 'JetBrains Mono' !important; --caliber-font-mono: 'IBM Plex Mono'; }",
             ":root { --caliber-font-mono: 'JetBrains Mono' /* ' */ !important; }",
+            ":root { --caliber-font-mono: 'JetBrains Mono'; background: url(a/* ' */b); }",
         ]
         for css in valid_cases:
             with self.subTest(valid=css):
@@ -172,6 +211,13 @@ class CheckBrandAssetsTests(unittest.TestCase):
             ":root { --caliber-font-mono: 'JetBrains Mono'; } :is(:root) { --caliber-font-mono: 'IBM Plex Mono'; }",
             ":root { --caliber-font-mono: 'JetBrains Mono'; & { --caliber-font-mono: 'IBM Plex Mono'; } }",
             ":root { --caliber-font-mono: 'JetBrains Mono'; } @container (min-width: 0px) { :root { --caliber-font-mono: 'IBM Plex Mono'; } }",
+            ":root { --caliber-font-mono: 'JetBrains Mono' !important; } body { --caliber-font-mono: 'IBM Plex Mono'; }",
+            ":root { --caliber-font-mono: 'JetBrains Mono' !important; } * { --caliber-font-mono: 'IBM Plex Mono'; }",
+            ":root { --caliber-font-mono: 'JetBrains Mono' !important; } :root[data-theme='dark'] { --caliber-font-mono: 'IBM Plex Mono'; }",
+            ":root { --caliber-font-mono: 'JetBrains Mono' !important; } @media all { body { --caliber-font-mono: 'IBM Plex Mono'; } }",
+            ":root { --caliber-font-mono: 'JetBrains Mono' !important; } :root, body { --caliber-font-mono: 'IBM Plex Mono'; }",
+            ":root { --caliber-font-mono: 'JetBrains Mono' !important; & { --caliber-font-mono: 'IBM Plex Mono'; } }",
+            ":root { --caliber-font-mono: 'JetBrains Mono' !important; } @media all { :root { --caliber-font-mono: 'IBM Plex Mono' !important; } }",
             ":root { --caliber-font-mono: 'JetBrains Mono'; background: url(a/* ' */b); --caliber-font-mono: 'IBM Plex Mono'; }",
             ":root { --caliber-font-mono: 'JetBrains Mono\"; }",
             ":root { --caliber-font-mono: 'JetBrains Mono !important'; }",
@@ -188,11 +234,20 @@ class CheckBrandAssetsTests(unittest.TestCase):
             root = _copy_repo(Path(tmp))
             css_path = root / "profile" / "assets" / "fonts" / "caliber-duo.css"
             base = css_path.read_text(encoding="utf-8")
-            css_path.write_text(base + "\n.x { color: #06080D; background: file:///etc/passwd; content: 'automa-test'; }\n", encoding="utf-8")
+            css_path.write_text(base + "\n.x { color: #06080D; background: rgb(6, 8, 13); border-color: file:///etc/passwd; content: 'automa-test'; }\n", encoding="utf-8")
             errs = cba.check_repo(root)
             self.assertTrue(any("forbidden @import" in e for e in errs), errs)
             self.assertTrue(any("AUTOMA-TEST" in e for e in errs), errs)
             self.assertTrue(any("#06080D" in e for e in errs), errs)
+            self.assertTrue(any("banned legacy hex #06080D" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            css_path = root / "profile" / "assets" / "fonts" / "caliber-duo.css"
+            base = css_path.read_text(encoding="utf-8")
+            css_path.write_text(base + "\n.x { background: rgb(6, 8, 13); }\n", encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("contains banned legacy hex #06080D" in e for e in errs), errs)
 
     def test_css_rejects_nested_font_face(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,16 +282,27 @@ class CheckBrandAssetsTests(unittest.TestCase):
             p.write_text(
                 p.read_text(encoding="utf-8")
                 + "\n![x](/profile/assets/missing.png)\n"
+                + "see `profile/assets/backticked-missing.png`\n"
                 + "![t](profile/assets/../README.md)\n"
+                + "![t2](profile/assets/fonts/CaliberDisplay-Bold.woff2/../../README.md)\n"
+                + "![h](http://raw.githubusercontent.com/AutomatestHQ/.github/dev/profile/assets/missing.png)\n"
+                + "![e](https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/fonts/CaliberDisplay-Bold.woff2/extra.png)\n"
                 + "![y](HTTPS://RAW.GITHUBUSERCONTENT.COM/automatesthq/.github/MAIN/profile/assets/hero-light.png)\n"
-                + "![z](https://img.shields.io/badge/a-b.json?colorB=06080D)\n",
+                + "![z](https://img.shields.io/badge/a-b.json?colorB=06080D)\n"
+                + "![z2](//img.shields.io/badge/a-b-06080D.json?colorA=06080D#frag)\n"
+                + "![z3](https://img.shields.io/badge/a-b?color=06080D#frag)\n",
                 encoding="utf-8",
             )
             errs = cba.check_repo(root)
             self.assertTrue(any("broken local asset reference missing.png" in e for e in errs), errs)
+            self.assertTrue(any("broken local asset reference backticked-missing.png" in e for e in errs), errs)
             self.assertTrue(any("broken local asset reference ../README.md" in e for e in errs), errs)
+            self.assertTrue(any("broken local asset reference fonts/CaliberDisplay-Bold.woff2/../../README.md" in e for e in errs), errs)
+            self.assertTrue(any("must use https://" in e for e in errs), errs)
+            self.assertTrue(any("non-main ref 'dev'" in e for e in errs), errs)
+            self.assertTrue(any("broken asset reference fonts/CaliberDisplay-Bold.woff2/extra.png" in e for e in errs), errs)
             self.assertTrue(any("non-main ref 'MAIN'" in e for e in errs), errs)
-            self.assertTrue(any("disallowed hex #06080D" in e for e in errs), errs)
+            self.assertGreaterEqual(sum("disallowed hex #06080D" in e for e in errs), 3, errs)
 
     def test_symlink_escapes_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -261,6 +327,15 @@ class CheckBrandAssetsTests(unittest.TestCase):
             errs = cba.check_repo(root)
             self.assertTrue(any("README.md: missing or symlink" in e for e in errs), errs)
 
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            root = _copy_repo(td)
+            real_profile = root / "real_profile"
+            (root / "profile").rename(real_profile)
+            (root / "profile").symlink_to(real_profile)
+            errs = cba.check_repo(root)
+            self.assertTrue(any("profile: missing, symlink, or escapes repo root" in e for e in errs), errs)
+
     def test_case_insensitive_svg_extension_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_repo(Path(tmp))
@@ -269,7 +344,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
             errs = cba.check_repo(root)
             self.assertTrue(any("extra-lockup-light.SVG" in e for e in errs), errs)
 
-    def test_css_comment_smuggling_inside_svg_style_rejected(self) -> None:
+    def test_css_comment_smuggling_and_escape_inside_svg_style_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_repo(Path(tmp))
             svg = root / "profile" / "assets" / "symbol-primary.svg"
@@ -278,6 +353,24 @@ class CheckBrandAssetsTests(unittest.TestCase):
             svg.write_text(injected, encoding="utf-8")
             errs = cba.check_repo(root)
             self.assertTrue(any("#06080D" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            injected = text.replace("</svg>", "<style>.a { background: url(x/*); fill: #06080D; background: url(*/); }</style></svg>")
+            svg.write_text(injected, encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("#06080D" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            injected = text.replace("</svg>", r"<style>.a { fill: #\30 6080D; }</style></svg>")
+            svg.write_text(injected, encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("forbidden CSS escape" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

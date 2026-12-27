@@ -109,9 +109,9 @@ _TF_OP_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 _URL_FUNC_RE = re.compile(r"url\s*\([^)]*\)", re.I)
 _HEX_RE = re.compile(r"#([0-9a-fA-F]{3,8})(?![0-9a-fA-F])")
 _FUNC_COLOR_RE = re.compile(r"(rgba?|hsla?)\s*\(([^)]*)\)", re.I)
-_SHIELDS_URL_RE = re.compile(r"https?://img\.shields\.io/(?:badge|static/v1)[^\s\"'<>)]*", re.I)
-_ASSET_URL_RE = re.compile(r"https://raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?)", re.I)
-_LOCAL_ASSET_RE = re.compile(r"(?:^|[\s(\"'=/])(?:\./)?profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?)", re.I)
+_SHIELDS_URL_RE = re.compile(r"(?:https?:)?//img\.shields\.io/(?:badge|static/v1)[^\s\"'<>)]*", re.I)
+_ASSET_URL_RE = re.compile(r"(https?)://raw\.githubusercontent\.com/AutomatestHQ/\.github/([^\s\"')]+)/profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
+_LOCAL_ASSET_RE = re.compile(r"(?:^|[\s(\"'=/`])(?:\./)?profile/assets/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)", re.I)
 _HEX_BOUNDARY_CACHE: dict[str, re.Pattern[str]] = {}
 
 # Affine 2D matrix stored as (a, b, c, d, e, f) for x' = a*x + c*y + e, y' = b*x + d*y + f.
@@ -402,6 +402,8 @@ def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bo
         if tag.lower() == "style":
             css, css_errs = _strip_css_comments("".join(node.itertext()))
             errors.extend(f"{label} <style>: {ce}" for ce in css_errs)
+            if "\\" in css:
+                errors.append(f"{label} <style>: forbidden CSS escape")
             cols, c_errs = _normalize_colors(css)
             errors.extend(f"{label} <style>: {ce}" for ce in c_errs)
             for hx in cols:
@@ -559,10 +561,17 @@ _FONT_FAMILY_ITEM_RE = re.compile(r"^(?:'[^'\r\n\f]+'|" + r'"[^"\r\n\f]+"' + r"|
 _JETBRAINS_MONO_RE = re.compile(r"^(?:'JetBrains Mono'|\"JetBrains Mono\")$")
 
 
+_FONT_FACE_SRC_RE = re.compile(
+    r"^url\(\s*(?:'(\./[^']+)'|\"(\./[^\"]+)\"|(\./[^)\s\"']+))\s*\)\s+format\(\s*(?:'woff2'|\"woff2\")\s*\)$",
+    re.I,
+)
+_AT_CONDITIONAL_RE = re.compile(r"^@(?:media|supports|container|layer)\b", re.I)
+
+
 def _is_unquoted_url_open(s: str, paren_idx: int) -> bool:
     if paren_idx < 3 or s[paren_idx - 3 : paren_idx].lower() != "url":
         return False
-    if paren_idx > 3 and re.match(r"[A-Za-z0-9_-]", s[paren_idx - 4]):
+    if paren_idx > 3 and (s[paren_idx - 4].isalnum() or s[paren_idx - 4] in ("_", "-")):
         return False
     j = paren_idx + 1
     while j < len(s) and s[j].isspace():
@@ -585,14 +594,6 @@ def _strip_css_comments(css: str) -> tuple[str, list[str]]:
                 step = 3 if css[i + 1] == "\r" and i + 2 < n and css[i + 2] == "\n" else 2
                 out.append(css[i : i + step])
                 i += step
-                continue
-            if ch == "/" and i + 1 < n and css[i + 1] == "*":
-                end = css.find("*/", i + 2)
-                if end == -1:
-                    errors.append("unterminated CSS comment")
-                    break
-                out.append(" ")
-                i = end + 2
                 continue
             if ch == ")":
                 in_unquoted_url = False
@@ -800,7 +801,7 @@ def _scan_caliber_css(css_stripped: str) -> tuple[list[str], str, list[str]]:
     seg_start = 0
     outside_cursor = 0
     winning_mono: tuple[str, bool] | None = None
-    other_mono_decls: list[tuple[str, bool]] = []
+    other_mono_decls: list[tuple[str, bool, bool]] = []
 
     def check_decl(raw: str) -> None:
         nonlocal winning_mono
@@ -824,7 +825,7 @@ def _scan_caliber_css(css_stripped: str) -> tuple[list[str], str, list[str]]:
             if winning_mono is None or important or not winning_mono[1]:
                 winning_mono = (val, important)
         else:
-            other_mono_decls.append((val, important))
+            other_mono_decls.append((val, important, bool(top["is_only_root"])))
 
     i = 0
     n = len(css_stripped)
@@ -876,17 +877,22 @@ def _scan_caliber_css(css_stripped: str) -> tuple[list[str], str, list[str]]:
             is_ff = sel.lower() == "@font-face"
             if is_ff and frame_stack:
                 errors.append("@font-face must be top-level")
-            is_root = False
-            if not frame_stack and not sel.startswith("@"):
+            is_at_conditional = bool(_AT_CONDITIONAL_RE.match(sel))
+            is_exact_root = False
+            is_only_root = False
+            if not sel.startswith("@"):
                 sel_parts, s_errs = _split_css_top_level(sel, ",")
                 if s_errs:
                     errors.extend(s_errs)
-                else:
-                    is_root = any(p.strip().lower() == ":root" for p in sel_parts)
+                elif sel_parts and all(p.strip().lower() == ":root" for p in sel_parts):
+                    is_exact_root = not frame_stack
+                    is_only_root = all(bool(f["is_at_conditional"]) for f in frame_stack)
             delim_stack.append("{")
             frame_stack.append({
                 "is_ff": is_ff,
-                "is_exact_top_level_root": is_root,
+                "is_at_conditional": is_at_conditional,
+                "is_exact_top_level_root": is_exact_root,
+                "is_only_root": is_only_root,
                 "body_start": i + 1,
                 "block_start": seg_start,
             })
@@ -926,8 +932,8 @@ def _scan_caliber_css(css_stripped: str) -> tuple[list[str], str, list[str]]:
     elif not _is_valid_jetbrains_mono_value(winning_mono[0]):
         errors.append(f"--caliber-font-mono must preserve 'JetBrains Mono', got {winning_mono[0]!r}")
     else:
-        for val, important in other_mono_decls:
-            if not _is_valid_jetbrains_mono_value(val) and (important or not winning_mono[1]):
+        for val, important, is_only_root in other_mono_decls:
+            if not _is_valid_jetbrains_mono_value(val) and (not is_only_root or important or not winning_mono[1]):
                 errors.append(f"--caliber-font-mono override must preserve 'JetBrains Mono', got {val!r}")
     return font_face_bodies, "".join(outside_parts), errors
 
@@ -1099,7 +1105,7 @@ def _check_caliber_fonts(root: Path, assets: Path) -> list[str]:
         if tfile != exp_ttf:
             errors.append(f"profile/assets/fonts/caliber-duo-font-manifest.json: font entry {wfile!r} pairs with non-canonical ttf {tfile!r} (expected {exp_ttf!r})")
             continue
-        if entry.get("family") != exp_family or entry.get("style") != exp_style or isinstance(entry.get("weight"), bool) or entry.get("weight") != exp_weight:
+        if entry.get("family") != exp_family or entry.get("style") != exp_style or isinstance(entry.get("weight"), bool) or not isinstance(entry.get("weight"), int) or entry.get("weight") != exp_weight:
             errors.append(
                 f"profile/assets/fonts/caliber-duo-font-manifest.json: font entry {wfile!r} metadata "
                 f"({entry.get('family')!r}, {entry.get('style')!r}, {entry.get('weight')!r}) != ({exp_family!r}, {exp_style!r}, {exp_weight!r})"
@@ -1167,6 +1173,11 @@ def _check_caliber_fonts(root: Path, assets: Path) -> list[str]:
             if "automa-test" in css.casefold():
                 errors.append("profile/assets/fonts/caliber-duo.css: forbidden legacy AUTOMA-TEST string")
             errors.extend(_scan_text_legacy_hexes("profile/assets/fonts/caliber-duo.css", css))
+            css_cols, css_c_errs = _normalize_colors(css)
+            errors.extend(f"profile/assets/fonts/caliber-duo.css: {ce}" for ce in css_c_errs)
+            for hx in css_cols:
+                if hx in BANNED_LEGACY_HEXES:
+                    errors.append(f"profile/assets/fonts/caliber-duo.css: contains banned legacy hex {hx}")
             blocks, outside_ff, scan_errs = _scan_caliber_css(css)
             errors.extend(f"profile/assets/fonts/caliber-duo.css: {se}" for se in scan_errs)
             if _CSS_URL_RE.search(outside_ff):
@@ -1195,6 +1206,10 @@ def _check_caliber_fonts(root: Path, assets: Path) -> list[str]:
                     if k in ("font-family", "font-weight", "font-style", "src") and k in descs:
                         errors.append(f"profile/assets/fonts/caliber-duo.css: duplicate @font-face descriptor {k!r}")
                     descs[k] = v
+                src_match = _FONT_FACE_SRC_RE.match(descs.get("src", "").strip())
+                src_url = next((g for g in src_match.groups() if g is not None), "") if src_match else ""
+                if not src_match or src_url != url_val:
+                    errors.append(f"profile/assets/fonts/caliber-duo.css: @font-face src must be url('./<font>.woff2') format('woff2'), got {descs.get('src')!r}")
                 fname = url_val[2:] if url_val.startswith("./") else ""
                 spec = CALIBER_FONT_SPECS.get(fname)
                 if spec is None:
@@ -1276,15 +1291,19 @@ def _check_badge_urls(label: str, text: str) -> list[str]:
     errors: list[str] = []
     for url in _SHIELDS_URL_RE.findall(text):
         for hx in sorted(BANNED_BADGE_HEXES):
-            pat = re.compile(rf"(?:-|(?:label)?color[AB]?=(?:%23|#)?){re.escape(hx)}(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"')\s]|$)", re.I)
+            pat = re.compile(rf"(?:-|(?:label)?color[AB]?=(?:%23|#)?){re.escape(hx)}(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"'#)\s]|$)", re.I)
             if pat.search(url):
                 errors.append(f"{label}: shields badge uses disallowed hex #{hx} in {url}")
     return errors
 
 
 def check_repo(root: Path) -> list[str]:
+    root = root.resolve()
     errors: list[str] = []
-    assets = root / "profile" / "assets"
+    profile_dir = root / "profile"
+    if profile_dir.is_symlink() or not profile_dir.is_dir() or not profile_dir.resolve().is_relative_to(root):
+        return ["profile: missing, symlink, or escapes repo root"]
+    assets = profile_dir / "assets"
     if assets.is_symlink() or not assets.is_dir() or not assets.resolve().is_relative_to(root):
         return ["profile/assets: missing, symlink, or escapes repo root"]
 
@@ -1413,7 +1432,9 @@ def check_repo(root: Path) -> list[str]:
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
         errors.extend(_check_badge_urls(doc_rel, dtext))
         for m in _ASSET_URL_RE.finditer(dtext):
-            ref, fname = m.group(1), m.group(2)
+            scheme, ref, fname = m.group(1), m.group(2), m.group(3)
+            if scheme.lower() != "https":
+                errors.append(f"{doc_rel}: raw asset URL must use https:// for {fname}")
             if ref != "main":
                 errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {fname}")
             _, a_err = _read_contained_bytes(assets / fname, assets_base, f"{doc_rel}: asset {fname}")
