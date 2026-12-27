@@ -167,6 +167,8 @@ def _parse_num(raw: str) -> float:
     s = raw.strip().lower()
     if s.endswith("px"):
         s = s[:-2].strip()
+    if "_" in s:
+        raise ValueError(f"invalid number (underscore) in {raw!r}")
     return _finite(float(s), raw)
 
 
@@ -457,7 +459,7 @@ def _inside_any_tile(bbox: tuple[float, float, float, float], tiles: list[tuple[
     return any(x0 >= tx0 - 1 and y0 >= ty0 - 1 and x1 <= tx1 + 1 and y1 <= ty1 + 1 for tx0, ty0, tx1, ty1 in tiles)
 
 
-def _read_stroke_width(label: str, node: ET.Element, inh_sw: float, errors: list[str]) -> float:
+def _read_stroke_width(label: str, node: ET.Element, inh_sw: float, errors: list[str] | None) -> float:
     base = max(0.0, inh_sw)
     cur = base
     attr_raw = node.attrib.get("stroke-width")
@@ -468,10 +470,12 @@ def _read_stroke_width(label: str, node: ET.Element, inh_sw: float, errors: list
             try:
                 val = _parse_num(attr_raw)
             except ValueError:
-                errors.append(f"{label}: invalid stroke-width {attr_raw!r}")
+                if errors is not None:
+                    errors.append(f"{label}: invalid stroke-width {attr_raw!r}")
             else:
                 if val < 0:
-                    errors.append(f"{label}: negative stroke-width {attr_raw!r}")
+                    if errors is not None:
+                        errors.append(f"{label}: negative stroke-width {attr_raw!r}")
                 else:
                     cur = val
     style_items, _, _ = _parse_style_full(node.attrib.get("style", ""))
@@ -493,10 +497,12 @@ def _read_stroke_width(label: str, node: ET.Element, inh_sw: float, errors: list
         try:
             val = _parse_num(cleaned)
         except ValueError:
-            errors.append(f"{label}: invalid stroke-width {cleaned!r}")
+            if errors is not None:
+                errors.append(f"{label}: invalid stroke-width {cleaned!r}")
             continue
         if val < 0:
-            errors.append(f"{label}: negative stroke-width {cleaned!r}")
+            if errors is not None:
+                errors.append(f"{label}: negative stroke-width {cleaned!r}")
             continue
         if is_imp or not has_imp:
             cur = val
@@ -542,6 +548,9 @@ def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bo
                 errors.extend(_check_color_token(f"{label} <style>", hx, inh_product))
                 if is_dark and hx == "#00335C":
                     errors.append(f"{label} <style>: dark SVG must not set #00335C in CSS")
+            cur_sw = _read_stroke_width(label, node, inh_sw, errors)
+            for ch in node:
+                walk(ch, mat, inh_fill, cur_sw, inh_product)
             return
         try:
             loc = _parse_transform(node.attrib.get("transform", ""))
@@ -592,8 +601,16 @@ def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bo
     return errors
 
 
-def _check_lockup_geometry(label: str, root: ET.Element, canvas_w: float, canvas_h: float) -> list[str]:
+def _check_lockup_geometry(
+    label: str,
+    root: ET.Element,
+    canvas_w: float,
+    canvas_h: float,
+    *,
+    report_stroke_errors: bool = True,
+) -> list[str]:
     errors: list[str] = []
+    sw_errors = errors if report_stroke_errors else None
     vb_raw = (root.attrib.get("viewBox") or "").strip()
     try:
         vb = [_finite(float(v), vb_raw) for v in re.split(r"[\s,]+", vb_raw) if v]
@@ -622,7 +639,7 @@ def _check_lockup_geometry(label: str, root: ET.Element, canvas_w: float, canvas
         cur_mat = _mul(mat, loc)
         cur_hidden = hidden or _is_hidden_or_translucent(node)
         st = _parse_style(node.attrib.get("style", ""))
-        cur_sw = _read_stroke_width(label, node, inh_sw, errors)
+        cur_sw = _read_stroke_width(label, node, inh_sw, sw_errors)
         scale_x = math.hypot(cur_mat[0], cur_mat[2])
         is_wm = in_wordmark or (tag == "g" and node.attrib.get("id") == "wordmark")
 
@@ -1082,8 +1099,17 @@ def _unquote_css_string(val: str) -> str | None:
     return s
 
 
-def _check_wide_lockup_geometry(label: str, root: ET.Element, canvas_w: float, canvas_h: float, expected_aria: str) -> list[str]:
+def _check_wide_lockup_geometry(
+    label: str,
+    root: ET.Element,
+    canvas_w: float,
+    canvas_h: float,
+    expected_aria: str,
+    *,
+    report_stroke_errors: bool = True,
+) -> list[str]:
     errors: list[str] = []
+    sw_errors = errors if report_stroke_errors else None
     if canvas_h != WIDE_LOCKUP_H:
         errors.append(f"{label}: wide lockup height {canvas_h:g} != {int(WIDE_LOCKUP_H)}")
     vb_raw = (root.attrib.get("viewBox") or "").strip()
@@ -1101,7 +1127,7 @@ def _check_wide_lockup_geometry(label: str, root: ET.Element, canvas_w: float, c
     if len(root) != 2 or any(ch.tag.rsplit("}", 1)[-1] != "g" for ch in root):
         return errors + [f"{label}: expected exactly 2 <g> children (emblem + wordmark)"]
     groups = list(root)
-    root_sw = _read_stroke_width(label, root, 0.0, errors)
+    root_sw = _read_stroke_width(label, root, 0.0, sw_errors)
     if _is_hidden_or_translucent(groups[0]):
         return errors + [f"{label}: missing or hidden squircle tile <rect>"]
     tile_right: float | None = None
@@ -1117,7 +1143,7 @@ def _check_wide_lockup_geometry(label: str, root: ET.Element, canvas_w: float, c
         except ValueError as exc:
             errors.append(f"{label}: {exc}")
             return
-        cur_sw = _read_stroke_width(label, node, inh_sw, errors)
+        cur_sw = _read_stroke_width(label, node, inh_sw, sw_errors)
         if tag == "rect":
             try:
                 tx0, ty0, tx1, ty1 = _rect_bbox(node, cur_mat, canvas_w, canvas_h)
@@ -1150,7 +1176,7 @@ def _check_wide_lockup_geometry(label: str, root: ET.Element, canvas_w: float, c
         except ValueError as exc:
             errors.append(f"{label}: {exc}")
             return
-        cur_sw = _read_stroke_width(label, node, inh_sw, errors)
+        cur_sw = _read_stroke_width(label, node, inh_sw, sw_errors)
         if tag == "path":
             saw_wm_path = True
             try:
@@ -1529,7 +1555,11 @@ def check_repo(root: Path) -> list[str]:
 
         if svg.name in wide_lockups:
             errors.extend(_check_caliber_svg_safety(label, text, xml_root))
-            errors.extend(_check_wide_lockup_geometry(label, xml_root, canvas_w, canvas_h, wide_lockups[svg.name]))
+            errors.extend(
+                _check_wide_lockup_geometry(
+                    label, xml_root, canvas_w, canvas_h, wide_lockups[svg.name], report_stroke_errors=False
+                )
+            )
         elif svg.name in CALIBER_EXTRA_SVGS:
             exp_w, exp_h, exp_aria = CALIBER_EXTRA_SVGS[svg.name]
             errors.extend(_check_caliber_svg_safety(label, text, xml_root))
@@ -1540,7 +1570,7 @@ def check_repo(root: Path) -> list[str]:
         elif svg.name in ("lockup-light.svg", "lockup-dark.svg") or "lockup-" in svg_name_cf:
             if (canvas_w, canvas_h) != (LOCKUP_W, LOCKUP_H):
                 errors.append(f"{label}: lockup dimensions {canvas_w:g}x{canvas_h:g} != {int(LOCKUP_W)}x{int(LOCKUP_H)}")
-            errors.extend(_check_lockup_geometry(label, xml_root, canvas_w, canvas_h))
+            errors.extend(_check_lockup_geometry(label, xml_root, canvas_w, canvas_h, report_stroke_errors=False))
 
     errors.extend(_check_caliber_fonts(root, assets))
 

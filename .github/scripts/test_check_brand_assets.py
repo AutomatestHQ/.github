@@ -945,11 +945,157 @@ class CheckBrandAssetsTests(unittest.TestCase):
 
         wf_path = REPO_ROOT / ".github" / "workflows" / "brand-assets.yml"
         wf_lines = [line.rstrip() for line in wf_path.read_text(encoding="utf-8").splitlines()]
+        setup_idx = next(i for i, ln in enumerate(wf_lines) if ln.strip() == "- id: setup-python")
+        self.assertTrue(wf_lines[setup_idx + 1].strip().startswith("uses: actions/setup-python@"))
         step_idx = next(
             i for i, ln in enumerate(wf_lines) if ln.strip() == "- name: Run brand-asset validator unit tests"
         )
-        self.assertEqual(wf_lines[step_idx + 1].strip(), "if: ${{ !cancelled() }}")
+        self.assertLess(setup_idx, step_idx)
+        self.assertEqual(
+            wf_lines[step_idx + 1].strip(),
+            "if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}",
+        )
         self.assertEqual(wf_lines[step_idx + 2].strip(), "run: python3 -m unittest discover -s .github/scripts -v")
+
+    def test_parse_num_rejects_underscores(self) -> None:
+        for raw, exp in (
+            ("0", 0.0),
+            ("10", 10.0),
+            ("-5.5", -5.5),
+            ("+12.5", 12.5),
+            ("10px", 10.0),
+            (" 24.5PX ", 24.5),
+            ("1e2", 100.0),
+        ):
+            with self.subTest(valid=raw):
+                self.assertEqual(cba._parse_num(raw), exp)
+
+        for raw in ("1_0", "1_000", "1_0px", "1.5_0", "1e1_0", "_1", "1_", "10_px"):
+            with self.subTest(invalid_underscore=raw):
+                with self.assertRaisesRegex(ValueError, "invalid number \\(underscore\\)"):
+                    cba._parse_num(raw)
+
+        for raw in ("nan", "inf", "-inf", "NaNpx"):
+            with self.subTest(non_finite=raw):
+                with self.assertRaisesRegex(ValueError, "non-finite"):
+                    cba._parse_num(raw)
+
+        # End-to-end via check_repo: underscore in stroke-width, inline style stroke-width, and SVG width.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(text.replace("</svg>", '<rect width="10" height="10" stroke-width="1_0"/></svg>'), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertEqual(sum("invalid stroke-width '1_0'" in e for e in errs), 1, errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(text.replace("</svg>", '<rect width="10" height="10" style="stroke-width: 1_0"/></svg>'), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertEqual(sum("invalid stroke-width '1_0'" in e for e in errs), 1, errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            text = svg.read_text(encoding="utf-8")
+            svg.write_text(text.replace('width="1024"', 'width="1_000"', 1), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("symbol-primary.svg: invalid width/height attributes" in e for e in errs), errs)
+
+    def test_check_repo_deduplicates_lockup_stroke_width_errors(self) -> None:
+        # Standard lockup (lockup-light.svg): 1 invalid, 1 negative, 2 distinct elements, geometry preserved.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "lockup-light.svg"
+            base = svg.read_text(encoding="utf-8")
+            svg.write_text(base.replace('stroke-width="16"', 'stroke-width="1_0"', 1), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertEqual(sum("invalid stroke-width '1_0'" in e for e in errs), 1, errs)
+
+            svg.write_text(base.replace('stroke-width="16"', 'stroke-width="-1"', 1), encoding="utf-8")
+            errs_neg = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_neg), 1, errs_neg)
+
+            svg.write_text(
+                base.replace('stroke-width="16"', 'stroke-width="-1"', 1).replace('stroke-width="12"', 'stroke-width="-2"', 1),
+                encoding="utf-8",
+            )
+            errs_two = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width" in e for e in errs_two), 2, errs_two)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_two), 1, errs_two)
+            self.assertEqual(sum("negative stroke-width '-2'" in e for e in errs_two), 1, errs_two)
+
+            # Identical offending value on two distinct elements must stay count == 2 (no global string dedup).
+            svg.write_text(
+                base.replace('stroke-width="16"', 'stroke-width="-1"', 1).replace('stroke-width="12"', 'stroke-width="-1"', 1),
+                encoding="utf-8",
+            )
+            errs_same = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_same), 2, errs_same)
+
+            # P1 regression: <style> itself and child elements inside <style> are audited for stroke-width.
+            svg.write_text(base.replace("</svg>", '<style stroke-width="-1"></style></svg>'), encoding="utf-8")
+            errs_style_self = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_style_self), 1, errs_style_self)
+
+            svg.write_text(base.replace("</svg>", '<style><rect stroke-width="-1"/></style></svg>'), encoding="utf-8")
+            errs_style_child = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_style_child), 1, errs_style_child)
+
+            # Fallback positive stroke-width still triggers overlap detection while reporting error once.
+            svg.write_text(
+                base.replace('stroke-width="16"', 'stroke-width="800" style="stroke-width: -1"', 1),
+                encoding="utf-8",
+            )
+            errs_geo = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_geo), 1, errs_geo)
+            self.assertTrue(any("lockup overlap gap=" in e for e in errs_geo), errs_geo)
+
+        # Wide lockup (automatest-lockup-dark.svg): 1 invalid, 1 negative, 2 distinct elements, geometry preserved.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "automatest-lockup-dark.svg"
+            base = svg.read_text(encoding="utf-8")
+            svg.write_text(base.replace('stroke-width="18"', 'stroke-width="1_0"', 1), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertEqual(sum("invalid stroke-width '1_0'" in e for e in errs), 1, errs)
+
+            svg.write_text(base.replace('stroke-width="18"', 'stroke-width="-1"', 1), encoding="utf-8")
+            errs_neg = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_neg), 1, errs_neg)
+
+            svg.write_text(
+                base.replace('stroke-width="18"', 'stroke-width="-1"', 1).replace(
+                    '<path fill="#F8FAFC"', '<path stroke-width="-2" fill="#F8FAFC"', 1
+                ),
+                encoding="utf-8",
+            )
+            errs_two = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width" in e for e in errs_two), 2, errs_two)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_two), 1, errs_two)
+            self.assertEqual(sum("negative stroke-width '-2'" in e for e in errs_two), 1, errs_two)
+
+            # Identical offending value on two distinct elements must stay count == 2 (no global string dedup).
+            svg.write_text(
+                base.replace('stroke-width="18"', 'stroke-width="-1"', 1).replace(
+                    '<path fill="#F8FAFC"', '<path stroke-width="-1" fill="#F8FAFC"', 1
+                ),
+                encoding="utf-8",
+            )
+            errs_same = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_same), 2, errs_same)
+
+            # Fallback positive stroke-width still triggers optical gap detection while reporting error once.
+            svg.write_text(
+                base.replace('stroke-width="18"', 'stroke-width="1000" style="stroke-width: -1"', 1),
+                encoding="utf-8",
+            )
+            errs_geo = cba.check_repo(root)
+            self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_geo), 1, errs_geo)
+            self.assertTrue(any("wide lockup optical gap=" in e for e in errs_geo), errs_geo)
 
 
 if __name__ == "__main__":
