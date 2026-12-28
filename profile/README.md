@@ -154,7 +154,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
 
 ### 1. Equip Your AI Coding Agents with Chaos Engine
 
-Install once at user level across **Claude Code**, **Codex**, **Grok CLI**, **GitHub Copilot CLI**, **OpenCode**, **Antigravity**, **Cursor**, and **Gemini CLI**, then verify host health:
+Install once at user level across **Claude Code**, **Codex**, **Grok CLI**, **GitHub Copilot CLI**, **OpenCode**, **Antigravity**, and **Cursor**, then verify host health:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.sh | sh
