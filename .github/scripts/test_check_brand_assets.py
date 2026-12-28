@@ -30,6 +30,39 @@ def _load_manifest(root: Path) -> tuple[Path, dict[str, object]]:
     return mpath, json.loads(mpath.read_text(encoding="utf-8"))
 
 
+def _parse_workflow_steps(yaml_text: str) -> list[dict[str, str]]:
+    """Minimal stdlib parser extracting top-level key/value pairs for each job step block."""
+    steps: list[dict[str, str]] = []
+    in_steps = False
+    steps_indent = -1
+    step_item_indent: int | None = None
+    cur: dict[str, str] | None = None
+    for raw_line in yaml_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if not in_steps:
+            if stripped == "steps:":
+                in_steps = True
+                steps_indent = indent
+            continue
+        if indent <= steps_indent:
+            break
+        if stripped.startswith("- ") and (step_item_indent is None or indent == step_item_indent):
+            step_item_indent = indent
+            cur = {}
+            steps.append(cur)
+            rest = stripped[2:].strip()
+            if ":" in rest:
+                k, v = rest.split(":", 1)
+                cur[k.strip()] = v.strip()
+        elif cur is not None and step_item_indent is not None and indent == step_item_indent + 2 and ":" in stripped:
+            k, v = stripped.split(":", 1)
+            cur[k.strip()] = v.strip()
+    return steps
+
+
 class CheckBrandAssetsTests(unittest.TestCase):
     def test_real_repo_passes(self) -> None:
         self.assertEqual(cba.check_repo(REPO_ROOT), [])
@@ -944,18 +977,116 @@ class CheckBrandAssetsTests(unittest.TestCase):
             self.assertEqual(sum("banned legacy hex #06080D" in e for e in errs), 3, errs)
 
         wf_path = REPO_ROOT / ".github" / "workflows" / "brand-assets.yml"
-        wf_lines = [line.rstrip() for line in wf_path.read_text(encoding="utf-8").splitlines()]
-        setup_idx = next(i for i, ln in enumerate(wf_lines) if ln.strip() == "- id: setup-python")
-        self.assertTrue(wf_lines[setup_idx + 1].strip().startswith("uses: actions/setup-python@"))
+        steps = _parse_workflow_steps(wf_path.read_text(encoding="utf-8"))
+        setup_idx = next(i for i, st in enumerate(steps) if st.get("id") == "setup-python")
+        self.assertTrue(steps[setup_idx].get("uses", "").startswith("actions/setup-python@"))
         step_idx = next(
-            i for i, ln in enumerate(wf_lines) if ln.strip() == "- name: Run brand-asset validator unit tests"
+            i for i, st in enumerate(steps) if st.get("name") == "Run brand-asset validator unit tests"
         )
         self.assertLess(setup_idx, step_idx)
         self.assertEqual(
-            wf_lines[step_idx + 1].strip(),
-            "if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}",
+            steps[step_idx].get("if"),
+            "${{ !cancelled() && steps.setup-python.outcome == 'success' }}",
         )
-        self.assertEqual(wf_lines[step_idx + 2].strip(), "run: python3 -m unittest discover -s .github/scripts -v")
+        self.assertEqual(steps[step_idx].get("run"), "python3 -m unittest discover -s .github/scripts -v")
+
+    def test_workflow_step_block_parser_tolerates_comments_blanks_and_key_order(self) -> None:
+        sample = """
+jobs:
+  verify:
+    steps:
+      # comment before step
+      - uses: actions/setup-python@deadbeef
+
+        # reordered id after uses
+        id: setup-python
+      - run: python3 -m unittest discover -s .github/scripts -v
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
+        name: Run brand-asset validator unit tests
+"""
+        steps = _parse_workflow_steps(sample)
+        self.assertEqual(len(steps), 2)
+        self.assertEqual(steps[0]["id"], "setup-python")
+        self.assertTrue(steps[0]["uses"].startswith("actions/setup-python@"))
+        self.assertEqual(steps[1]["name"], "Run brand-asset validator unit tests")
+        self.assertEqual(steps[1]["if"], "${{ !cancelled() && steps.setup-python.outcome == 'success' }}")
+        self.assertEqual(steps[1]["run"], "python3 -m unittest discover -s .github/scripts -v")
+
+    def test_unitless_float_underscores_css_whitespace_and_path_tokens(self) -> None:
+        for raw, exp in (
+            ("0", 0.0),
+            (" \t\r\n\f 24.5 \f", 24.5),
+            ("-3.25e1", -32.5),
+        ):
+            with self.subTest(valid_float=raw):
+                self.assertEqual(cba._parse_float(raw), exp)
+
+        for bad_float in ("", "   ", "10px", "2_400", "1.0_0", "nan", "inf", "\v10", "10\v", "\xa010", "10\xa0"):
+            with self.subTest(invalid_float=bad_float):
+                with self.assertRaises(ValueError):
+                    cba._parse_float(bad_float)
+
+        for valid_num, exp in (("\t\r\n\f10px\f", 10.0), (" 24.5PX ", 24.5)):
+            with self.subTest(valid_num=valid_num):
+                self.assertEqual(cba._parse_num(valid_num), exp)
+
+        for bad_num in ("\v10", "10\v", "\xa010", "10\xa0", "10\vpx", "10\xa0px", "10px\v", "10px\xa0"):
+            with self.subTest(invalid_num_ws=bad_num):
+                with self.assertRaises(ValueError):
+                    cba._parse_num(bad_num)
+
+        for bad_tf in (
+            "translate(2_4,2_4)",
+            "scale(1_0)",
+            "matrix(1,0,0,1,2_4,0)",
+            "translate(24px,0)",
+            "translate(\v24,0)",
+            "translate(\xa024,0)",
+        ):
+            with self.subTest(invalid_tf=bad_tf):
+                with self.assertRaises(ValueError):
+                    cba._parse_transform(bad_tf)
+
+        for bad_col in (
+            "rgba(2_55,2_55,2_55,1.0_0)",
+            "rgb(1_0, 20, 30)",
+            "rgb(1_0%, 20%, 30%)",
+            "rgba(10, 20, 30, 0.5_0)",
+            "hsl(1_20deg, 50%, 50%)",
+            "hsla(120, 5_0%, 50%, 0.5)",
+            "rgb(10px, 20, 30)",
+        ):
+            with self.subTest(invalid_color=bad_col):
+                cols, errs = cba._normalize_colors_with_alpha(bad_col)
+                self.assertEqual(cols, [])
+                self.assertTrue(errs, f"expected error for {bad_col}")
+
+        bad_lockup = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2_400 1_024">'
+            '<rect x="100" y="100" width="600" height="600" fill="#FFFFFF"/>'
+            '<g id="wordmark"><path d="M 800 200 L 1800 200 L 1800 600 L 800 600 Z"/></g></svg>'
+        )
+        self.assertTrue(
+            any("lockup viewBox" in e for e in cba._check_lockup_geometry("u.svg", bad_lockup, 2400.0, 1024.0))
+        )
+
+        bad_wide = ET.fromstring(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="962.2" height="240" viewBox="0 0 962_2 240" aria-label="Automatest">'
+            '<g transform="translate(24,24) scale(0.1875)"><rect x="16" y="16" width="992" height="992" fill="#FFFFFF"/></g>'
+            '<g transform="translate(283.2,170.4) scale(0.14,-0.14)"><path d="M 0 0 L 100 0 L 100 100 Z"/></g></svg>'
+        )
+        self.assertTrue(
+            any(
+                "wide lockup viewBox" in e
+                for e in cba._check_wide_lockup_geometry("w.svg", bad_wide, 962.2, 240.0, "Automatest")
+            )
+        )
+
+        self.assertEqual(cba._path_bbox("M10-20L30,40Z", cba.IDENTITY), (10.0, -20.0, 30.0, 40.0))
+        for bad_d in ("M 1_0 20 L 30 40 Z", "M 10 2_0 L 30 40 Z", "M 10\v20 L 30 40 Z", "M 10\xa020 L 30 40 Z"):
+            with self.subTest(invalid_path=bad_d):
+                with self.assertRaises(ValueError):
+                    cba._path_bbox(bad_d, cba.IDENTITY)
 
     def test_parse_num_rejects_underscores(self) -> None:
         for raw, exp in (

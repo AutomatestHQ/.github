@@ -163,27 +163,40 @@ def _finite(val: float, ctx: str) -> float:
     return val
 
 
-def _parse_num(raw: str) -> float:
-    s = raw.strip().lower()
-    if s.endswith("px"):
-        s = s[:-2].strip()
+_CSS_WS_CHARS = " \t\r\n\f"
+_CSS_WS_COMMA_RE = re.compile(r"[ \t\r\n\f,]+")
+_PATH_SEP_RE = re.compile(r"^[ \t\r\n\f,]*$")
+
+
+def _parse_float(raw: str, ctx: str | None = None) -> float:
+    label = ctx if ctx is not None else raw
+    s = raw.strip(_CSS_WS_CHARS)
+    if not s or any(ch.isspace() for ch in s):
+        raise ValueError(f"invalid number in {label!r}")
     if "_" in s:
-        raise ValueError(f"invalid number (underscore) in {raw!r}")
-    return _finite(float(s), raw)
+        raise ValueError(f"invalid number (underscore) in {label!r}")
+    return _finite(float(s), label)
+
+
+def _parse_num(raw: str) -> float:
+    s = raw.strip(_CSS_WS_CHARS)
+    if s.lower().endswith("px"):
+        s = s[:-2].strip(_CSS_WS_CHARS)
+    return _parse_float(s, raw)
 
 
 def _parse_transform(tf: str) -> Matrix:
     mat = IDENTITY
-    s = (tf or "").strip()
+    s = (tf or "").strip(_CSS_WS_CHARS)
     if not s:
         return mat
     pos = 0
     for m in _TF_OP_RE.finditer(s):
-        if s[pos : m.start()].strip():
+        if s[pos : m.start()].strip(_CSS_WS_CHARS):
             raise ValueError(f"unsupported transform syntax {tf!r}")
         pos = m.end()
         op = m.group(1).lower()
-        nums = [_finite(float(v), tf) for v in re.split(r"[\s,]+", m.group(2).strip()) if v]
+        nums = [_parse_float(v, tf) for v in _CSS_WS_COMMA_RE.split(m.group(2).strip(_CSS_WS_CHARS)) if v]
         if op == "translate" and len(nums) in (1, 2):
             local = (1.0, 0.0, 0.0, 1.0, nums[0], nums[1] if len(nums) == 2 else 0.0)
         elif op == "scale" and len(nums) in (1, 2):
@@ -194,12 +207,11 @@ def _parse_transform(tf: str) -> Matrix:
         else:
             raise ValueError(f"unsupported transform {op}({m.group(2)})")
         mat = _mul(mat, local)
-    if s[pos:].strip():
+    if s[pos:].strip(_CSS_WS_CHARS):
         raise ValueError(f"unsupported transform trailing text {tf!r}")
     return mat
 
 
-_CSS_WS_CHARS = " \t\r\n\f"
 _IMPORTANT_RE = re.compile(r"![ \t\r\n\f]*important[ \t\r\n\f]*$", re.I)
 
 
@@ -290,7 +302,7 @@ def _normalize_colors_with_alpha(val: str) -> tuple[list[tuple[str, float]], lis
             errors.append(f"invalid hex color #{h}")
     for m in _FUNC_COLOR_RE.finditer(v):
         kind = m.group(1).lower()
-        parts = [p.strip() for p in re.split(r"[\s,/]+", m.group(2).strip()) if p.strip()]
+        parts = [p.strip(_CSS_WS_CHARS) for p in re.split(r"[ \t\r\n\f,/]+", m.group(2).strip(_CSS_WS_CHARS)) if p.strip(_CSS_WS_CHARS)]
         if len(parts) < 3:
             errors.append(f"invalid color {m.group(0)!r}")
             continue
@@ -298,18 +310,20 @@ def _normalize_colors_with_alpha(val: str) -> tuple[list[tuple[str, float]], lis
             alpha = 1.0
             if len(parts) >= 4:
                 ap = parts[3]
-                alpha = _finite(float(ap[:-1]) / 100.0 if ap.endswith("%") else float(ap), ap)
+                alpha = _parse_float(ap[:-1], ap) / 100.0 if ap.endswith("%") else _parse_float(ap, ap)
             if kind.startswith("rgb"):
                 rgb = [
-                    round(_finite(float(p[:-1]) * 2.55, p)) if p.endswith("%") else round(_finite(float(p), p))
+                    round(_parse_float(p[:-1], p) * 2.55) if p.endswith("%") else round(_parse_float(p, p))
                     for p in parts[:3]
                 ]
                 r, g, b = (max(0, min(255, c)) for c in rgb)
             else:
-                h_raw = _finite(float(re.sub(r"deg$", "", parts[0], flags=re.I)), parts[0])
+                h_raw = _parse_float(re.sub(r"deg$", "", parts[0], flags=re.I), parts[0])
                 hue = (h_raw % 360.0) / 360.0
-                sat = _finite(float(parts[1].rstrip("%")), parts[1]) / 100.0
-                lig = _finite(float(parts[2].rstrip("%")), parts[2]) / 100.0
+                sat_raw = parts[1][:-1] if parts[1].endswith("%") else parts[1]
+                lig_raw = parts[2][:-1] if parts[2].endswith("%") else parts[2]
+                sat = _parse_float(sat_raw, parts[1]) / 100.0
+                lig = _parse_float(lig_raw, parts[2]) / 100.0
                 rf, gf, bf = colorsys.hls_to_rgb(hue, max(0.0, min(1.0, lig)), max(0.0, min(1.0, sat)))
                 r, g, b = (round(rf * 255), round(gf * 255), round(bf * 255))
         except ValueError:
@@ -358,7 +372,15 @@ def _check_color_token(label: str, hx: str, product: str) -> list[str]:
 
 
 def _path_bbox(d: str, mat: Matrix) -> tuple[float, float, float, float]:
-    toks = _PATH_TOKEN_RE.findall(d)
+    toks: list[str] = []
+    pos = 0
+    for m in _PATH_TOKEN_RE.finditer(d):
+        if not _PATH_SEP_RE.match(d[pos : m.start()]):
+            raise ValueError(f"malformed path data near {d[pos : m.start()]!r}")
+        toks.append(m.group(0))
+        pos = m.end()
+    if not _PATH_SEP_RE.match(d[pos:]):
+        raise ValueError(f"malformed path data near {d[pos:]!r}")
     xs: list[float] = []
     ys: list[float] = []
     cx = cy = sx = sy = 0.0
@@ -375,18 +397,18 @@ def _path_bbox(d: str, mat: Matrix) -> tuple[float, float, float, float]:
                 raise ValueError(f"unsupported path command {cmd!r}")
             continue
         if cmd in ("M", "m", "L", "l") and i + 1 < len(toks):
-            nx, ny = _finite(float(toks[i]), d), _finite(float(toks[i + 1]), d)
+            nx, ny = _parse_float(toks[i], d), _parse_float(toks[i + 1], d)
             i += 2
             cx, cy = (cx + nx, cy + ny) if cmd.islower() else (nx, ny)
             if cmd in ("M", "m"):
                 sx, sy = cx, cy
                 cmd = "l" if cmd == "m" else "L"
         elif cmd in ("H", "h"):
-            nx = _finite(float(toks[i]), d)
+            nx = _parse_float(toks[i], d)
             i += 1
             cx = cx + nx if cmd == "h" else nx
         elif cmd in ("V", "v"):
-            ny = _finite(float(toks[i]), d)
+            ny = _parse_float(toks[i], d)
             i += 1
             cy = cy + ny if cmd == "v" else ny
         else:
@@ -611,9 +633,9 @@ def _check_lockup_geometry(
 ) -> list[str]:
     errors: list[str] = []
     sw_errors = errors if report_stroke_errors else None
-    vb_raw = (root.attrib.get("viewBox") or "").strip()
+    vb_raw = (root.attrib.get("viewBox") or "").strip(_CSS_WS_CHARS)
     try:
-        vb = [_finite(float(v), vb_raw) for v in re.split(r"[\s,]+", vb_raw) if v]
+        vb = [_parse_float(v, vb_raw) for v in _CSS_WS_COMMA_RE.split(vb_raw) if v]
     except ValueError:
         vb = []
     if vb != [0.0, 0.0, LOCKUP_W, LOCKUP_H]:
@@ -1112,9 +1134,9 @@ def _check_wide_lockup_geometry(
     sw_errors = errors if report_stroke_errors else None
     if canvas_h != WIDE_LOCKUP_H:
         errors.append(f"{label}: wide lockup height {canvas_h:g} != {int(WIDE_LOCKUP_H)}")
-    vb_raw = (root.attrib.get("viewBox") or "").strip()
+    vb_raw = (root.attrib.get("viewBox") or "").strip(_CSS_WS_CHARS)
     try:
-        vb = [_finite(float(v), vb_raw) for v in re.split(r"[\s,]+", vb_raw) if v]
+        vb = [_parse_float(v, vb_raw) for v in _CSS_WS_COMMA_RE.split(vb_raw) if v]
     except ValueError:
         vb = []
     if len(vb) != 4 or vb[0] != 0.0 or vb[1] != 0.0 or abs(vb[2] - canvas_w) > 0.01 or abs(vb[3] - WIDE_LOCKUP_H) > 0.01:
