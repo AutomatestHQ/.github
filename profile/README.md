@@ -71,11 +71,8 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       <p><a href="https://github.com/AutomatestHQ/chaos-terminal">Repository</a> · <a href="https://github.com/AutomatestHQ/chaos-terminal/releases">Releases</a> · <a href="https://github.com/AutomatestHQ/chaos-terminal/tree/main/docs">ADRs</a></p>
     </td>
   </tr>
-</table>
-
-<table>
   <tr>
-    <td width="50%" valign="top">
+    <td width="33%" valign="top">
       <a href="https://github.com/AutomatestHQ/chaos-control">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-control-lockup-dark.svg">
@@ -89,7 +86,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       <p>Zero-trust multi-device desktop &amp; mobile background execution fabric (<strong>Android VirtualDisplay</strong>, Linux <code>AT-SPI2</code>, Windows <code>UIA</code>, macOS <code>AX</code>) with owner-locked E2EE relay, two-gate approval UX, and unified MCP tool gateway.</p>
       <p><a href="https://github.com/AutomatestHQ/chaos-control">Repository</a> · <a href="https://github.com/AutomatestHQ/chaos-control/releases">Releases</a> · <a href="https://github.com/AutomatestHQ/chaos-control/tree/main/docs">ADRs</a></p>
     </td>
-    <td width="50%" valign="top">
+    <td width="33%" valign="top">
       <a href="https://github.com/AutomatestHQ/chaos-cut">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-cut-lockup-dark.svg">
@@ -102,6 +99,20 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       <sub><code>6 GB VRAM</code> · <code>ffmpeg</code> · <code>Remotion / Motion Canvas</code> · <code>Commercial-Safe OSS</code></sub>
       <p>Commercial-safe, modular AI video and studio production engine for 6 GB VRAM workstations — combining brand-neutral skill pipelines, studio voice restoration, motion graphics, and Shorts/course rendering with permissive open-source models.</p>
       <p><a href="https://github.com/AutomatestHQ/chaos-cut">Repository</a> · <a href="https://github.com/AutomatestHQ/chaos-cut/blob/main/docs/setup/INSTALL.md">Setup</a> · <a href="https://github.com/AutomatestHQ/chaos-cut/blob/main/SKILL.md">Skill Router</a></p>
+    </td>
+    <td width="33%" valign="top">
+      <a href="https://github.com/AutomatestHQ/chaos-vr">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-vr-lockup-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-vr-lockup-light.svg">
+          <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-vr-lockup-light.svg" alt="Chaos VR" height="48">
+        </picture>
+      </a>
+      <br/><br/>
+      <strong><a href="https://github.com/AutomatestHQ/chaos-vr">Chaos VR</a></strong><br/>
+      <sub><code>Android Cardboard</code> · <code>120 Hz ATW</code> · <code>W8A16 2D-to-3D</code> · <code>Kid Safety Guard</code></sub>
+      <p>Open-source <strong>MIT</strong> Cardboard VR cinema and 120 Hz Asynchronous TimeWarp compositor with pre-warp optics, live 2D-to-3D depth synthesis, CC0 offline VR worlds, and <strong>Chaos Control</strong> mTLS Dad Co-Pilot.</p>
+      <p><a href="https://github.com/AutomatestHQ/chaos-vr">Repository</a> · <a href="https://github.com/AutomatestHQ/chaos-vr/tree/main/docs/adr">ADRs</a> · <a href="https://github.com/AutomatestHQ/chaos-vr/tree/main/docs/brand">Brand</a></p>
     </td>
   </tr>
 </table>
@@ -120,7 +131,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       </a>
       <br/><br/>
       <strong><a href="https://www.automatest.org/">Automatest</a></strong><br/>
-      <sub><code>Parent Brand</code> · <code>Caliber Design System v2.0</code></sub>
+      <sub><code>Parent Brand</code> · <code>Caliber Design System v2.1</code></sub>
       <p>Unified engineering ecosystem spanning test automation, disciplined AI coding harnesses, zero-trust tooling, and first-principles SDET curricula.</p>
     </td>
     <td width="33%" valign="top">

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate AutomatestHQ/.github Caliber v2.0 SVG, PNG, lockup, and README contracts."""
+"""Validate AutomatestHQ/.github Caliber v2.1 SVG, PNG, lockup, and README contracts."""
 from __future__ import annotations
 
 import argparse
@@ -67,15 +67,43 @@ CALIBER_CANONICAL_NAMES: dict[str, str] = {
     "chaos-terminal": "Chaos Terminal",
     "chaos-control": "Chaos Control",
     "chaos-cut": "Chaos Cut",
+    "chaos-vr": "Chaos VR",
     "chaos-hub": "Chaos Hub",
     "omg": "One More Game",
 }
 CALIBER_EXTRA_SVGS: dict[str, tuple[float, float, str]] = {
     "automatest-wordmark.svg": (2048.0, 440.0, "Automatest"),
     "automatest-wordmark-caliber.svg": (1120.0, 240.0, "Automatest"),
+    "chaosvr-symbol.svg": (1024.0, 1024.0, "Chaos VR app icon (1024x1024)"),
+    "chaos-vr-symbol-light.svg": (1024.0, 1024.0, "Chaos VR Green Lantern Voxel Emerald emblem (light)"),
+    "chaos-vr-symbol-dark.svg": (1024.0, 1024.0, "Chaos VR Green Lantern Voxel Emerald emblem (dark)"),
+    "chaos-vr-favicon-32.svg": (32.0, 32.0, "Chaos VR favicon (32x32)"),
     "omg-symbol-primary.svg": (1024.0, 1024.0, "One More Game"),
     "omg-favicon-32.svg": (32.0, 32.0, "One More Game"),
 }
+CHAOS_CANONICAL_PRODUCT_NAMES: tuple[str, ...] = (
+    "Chaos Control",
+    "Chaos Terminal",
+    "Chaos VR",
+    "Chaos Hub",
+    "Chaos Engine",
+    "Chaos Cut",
+)
+_JOINED_CHAOS_PRODUCT_RE = re.compile(r"(?<![A-Za-z0-9])Chaos(?:Control|Terminal|VR|Hub|Engine|Cut)(?![A-Za-z0-9])")
+CHAOS_VR_REQUIRED_HEXES: tuple[str, ...] = ("#3C8527", "#4ADE32")
+CHAOS_VR_MIN_BOLD_RADIUS_DP = 28.5
+CHAOS_VR_MAX_ALLOWED_RADIUS_DP = 31.0
+CHAOS_VR_ADAPTIVE_CENTER_DP = 54.0
+CHAOS_VR_SYMBOL_SVGS: frozenset[str] = frozenset({
+    "chaosvr-symbol.svg",
+    "chaos-vr-symbol-light.svg",
+    "chaos-vr-symbol-dark.svg",
+    "chaos-vr-favicon-32.svg",
+})
+CHAOS_VR_LOCKUP_SVGS: frozenset[str] = frozenset({
+    "chaos-vr-lockup-light.svg",
+    "chaos-vr-lockup-dark.svg",
+})
 CALIBER_FONTS_EXPECTED: tuple[str, ...] = (
     "CaliberDisplay-Bold.woff2",
     "CaliberDisplay-SemiBold.woff2",
@@ -388,7 +416,7 @@ def _check_color_token(label: str, hx: str, product: str) -> list[str]:
     return errs
 
 
-def _path_bbox(d: str, mat: Matrix) -> tuple[float, float, float, float]:
+def _path_points(d: str, mat: Matrix) -> list[tuple[float, float]]:
     toks: list[str] = []
     pos = 0
     for m in _PATH_TOKEN_RE.finditer(d):
@@ -398,8 +426,7 @@ def _path_bbox(d: str, mat: Matrix) -> tuple[float, float, float, float]:
         pos = m.end()
     if not _PATH_SEP_RE.match(d[pos:]):
         raise ValueError(f"malformed path data near {d[pos:]!r}")
-    xs: list[float] = []
-    ys: list[float] = []
+    pts: list[tuple[float, float]] = []
     cx = cy = sx = sy = 0.0
     cmd = ""
     i = 0
@@ -430,11 +457,16 @@ def _path_bbox(d: str, mat: Matrix) -> tuple[float, float, float, float]:
             cy = cy + ny if cmd == "v" else ny
         else:
             raise ValueError(f"malformed path data near {tok!r}")
-        px, py = _apply(mat, cx, cy)
-        xs.append(px)
-        ys.append(py)
-    if not xs:
+        pts.append(_apply(mat, cx, cy))
+    if not pts:
         raise ValueError("empty path data")
+    return pts
+
+
+def _path_bbox(d: str, mat: Matrix) -> tuple[float, float, float, float]:
+    pts = _path_points(d, mat)
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
     return min(xs), min(ys), max(xs), max(ys)
 
 
@@ -604,7 +636,8 @@ def _audit_svg_tree(label: str, root: ET.Element, root_product: str, is_dark: bo
             errors.append(f"{label} style: forbidden CSS escape")
         st = _resolve_style(style_items)
         cur_fill = st.get("fill") or node.attrib.get("fill", inh_fill)
-        cur_product = (node.attrib.get("data-product") or inh_product).casefold()
+        node_product = (node.attrib.get("data-product") or "").casefold()
+        cur_product = root_product if (node is root and root_product) else (node_product or inh_product)
         cur_sw = _read_stroke_width(label, node, inh_sw, errors)
 
         color_vals: list[str] = [v for k, v in style_items if k in COLOR_ATTRS]
@@ -1247,6 +1280,136 @@ def _check_wide_lockup_geometry(
     return errors
 
 
+def _check_svg_space_separated_names(label: str, root: ET.Element) -> list[str]:
+    errors: list[str] = []
+    seen: set[str] = set()
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1].lower()
+        candidates: list[str] = []
+        aria = el.attrib.get("aria-label")
+        if aria:
+            candidates.append(aria)
+        if tag in ("title", "desc"):
+            txt = "".join(el.itertext())
+            if txt:
+                candidates.append(txt)
+        for text in candidates:
+            for m in _JOINED_CHAOS_PRODUCT_RE.finditer(text):
+                bad = m.group(0)
+                if bad not in seen:
+                    seen.add(bad)
+                    errors.append(f"{label}: non-canonical joined Chaos product name {bad!r} (use Space-Separated Title Case)")
+    return errors
+
+
+def _check_chaos_vr_emblem(label: str, svg_name: str, root: ET.Element, canvas_w: float, canvas_h: float) -> list[str]:
+    errors: list[str] = []
+    if root.attrib.get("data-product") != "chaos-vr":
+        errors.append(f'{label}: missing data-product="chaos-vr"')
+    root_st = _parse_style(root.attrib.get("style", ""))
+    root_fill = root_st.get("fill") or root.attrib.get("fill", "")
+    if svg_name in CHAOS_VR_LOCKUP_SVGS:
+        if not list(root) or root[0].tag.rsplit("}", 1)[-1] != "g":
+            return errors + [f"{label}: missing Chaos VR emblem <g>"]
+        emblem_g = root[0]
+        if _is_hidden_or_translucent(emblem_g):
+            return errors + [f"{label}: Chaos VR emblem <g> is hidden or translucent"]
+        try:
+            emblem_tf = _parse_transform(emblem_g.attrib.get("transform", ""))
+        except ValueError as exc:
+            return errors + [f"{label}: invalid Chaos VR emblem <g> transform ({exc})"]
+        exp_lockup_tf: Matrix = (0.1875, 0.0, 0.0, 0.1875, 24.0, 24.0)
+        if any(abs(a - b) > 1e-4 for a, b in zip(emblem_tf, exp_lockup_tf)):
+            errors.append(
+                f"{label}: Chaos VR lockup emblem <g> transform {emblem_g.attrib.get('transform', '')!r} "
+                f"!= 'translate(24,24) scale(0.1875)'"
+            )
+        container = emblem_g
+        st_g = _parse_style(emblem_g.attrib.get("style", ""))
+        base_fill = st_g.get("fill") or emblem_g.attrib.get("fill", root_fill)
+        adaptive_mat = _parse_transform("translate(18,18) scale(0.0703125)")
+    else:
+        vb_raw = (root.attrib.get("viewBox") or "").strip(_CSS_WS_CHARS)
+        try:
+            vb = [_parse_float(v, vb_raw) for v in _CSS_WS_COMMA_RE.split(vb_raw) if v]
+        except ValueError:
+            vb = []
+        if len(vb) != 4 or vb[0] != 0.0 or vb[1] != 0.0 or abs(vb[2] - canvas_w) > 0.01 or abs(vb[3] - canvas_h) > 0.01:
+            errors.append(f"{label}: Chaos VR viewBox {vb_raw!r} != '0 0 {canvas_w:g} {canvas_h:g}'")
+        if root.attrib.get("data-adaptive-layer") != "72dp":
+            errors.append(f'{label}: missing data-adaptive-layer="72dp"')
+        tf_raw = (root.attrib.get("data-adaptive-transform") or "").strip()
+        if not tf_raw:
+            return errors + [f"{label}: missing data-adaptive-transform"]
+        try:
+            adaptive_mat = _parse_transform(tf_raw)
+        except ValueError as exc:
+            return errors + [f"{label}: invalid data-adaptive-transform ({exc})"]
+        exp_scale = 72.0 / canvas_w
+        cx, cy = _apply(adaptive_mat, canvas_w / 2.0, canvas_h / 2.0)
+        if (
+            abs(adaptive_mat[0] - exp_scale) > 1e-4
+            or abs(adaptive_mat[1]) > 1e-4
+            or abs(adaptive_mat[2]) > 1e-4
+            or abs(adaptive_mat[3] - exp_scale) > 1e-4
+            or abs(cx - CHAOS_VR_ADAPTIVE_CENTER_DP) > 0.05
+            or abs(cy - CHAOS_VR_ADAPTIVE_CENTER_DP) > 0.05
+        ):
+            errors.append(f"{label}: data-adaptive-transform {tf_raw!r} does not map canvas onto 72dp centered in 108dp")
+        container = root
+        base_fill = root_fill
+
+    found_hexes: set[str] = set()
+    visible_paths = 0
+    max_r = 0.0
+
+    def walk_emblem(node: ET.Element, mat: Matrix, inh_fill: str) -> None:
+        nonlocal visible_paths, max_r
+        tag = node.tag.rsplit("}", 1)[-1]
+        if tag in _NON_PAINT_TAGS or tag.lower() in _NON_RENDER_CONTAINERS or _is_hidden_or_translucent(node):
+            return
+        try:
+            cur_mat = _mul(mat, _parse_transform(node.attrib.get("transform", "")))
+        except ValueError as exc:
+            errors.append(f"{label}: {exc}")
+            return
+        st = _parse_style(node.attrib.get("style", ""))
+        cur_fill = st.get("fill") or node.attrib.get("fill", inh_fill)
+        if tag == "path":
+            pairs, _ = _normalize_colors_with_alpha(cur_fill)
+            vis_cols = [col for col, alpha in pairs if alpha > 0.0]
+            if vis_cols:
+                visible_paths += 1
+                found_hexes.update(vis_cols)
+                try:
+                    pts = _path_points(node.attrib.get("d", ""), cur_mat)
+                except ValueError as exc:
+                    errors.append(f"{label}: Chaos VR emblem path parse failed ({exc})")
+                else:
+                    for px, py in pts:
+                        r = math.hypot(px - CHAOS_VR_ADAPTIVE_CENTER_DP, py - CHAOS_VR_ADAPTIVE_CENTER_DP)
+                        if r > max_r:
+                            max_r = r
+        for ch in node:
+            walk_emblem(ch, cur_mat, cur_fill)
+
+    for child in container:
+        walk_emblem(child, adaptive_mat, base_fill)
+
+    if visible_paths == 0:
+        return errors + [f"{label}: Chaos VR emblem has no visible <path> elements"]
+
+    for req_hx in CHAOS_VR_REQUIRED_HEXES:
+        if req_hx not in found_hexes:
+            errors.append(f"{label}: Chaos VR Voxel Emerald emblem missing required color {req_hx}")
+    if max_r < CHAOS_VR_MIN_BOLD_RADIUS_DP or max_r > CHAOS_VR_MAX_ALLOWED_RADIUS_DP:
+        errors.append(
+            f"{label}: Chaos VR adaptive max_r={max_r:.2f}dp outside "
+            f"[{CHAOS_VR_MIN_BOLD_RADIUS_DP:.1f}, {CHAOS_VR_MAX_ALLOWED_RADIUS_DP:.1f}]dp"
+        )
+    return errors
+
+
 def _check_caliber_svg_safety(label: str, raw_text: str, root: ET.Element) -> list[str]:
     errors: list[str] = []
     if root.tag != _SVG_ROOT_TAG:
@@ -1854,16 +2017,20 @@ def check_repo(root: Path) -> list[str]:
             continue
         canonical_product = ""
         svg_name_cf = svg.name.casefold()
-        for prefix in ("chaos-hub", "shaft", "chaos", "automatest", "omg"):
-            if svg_name_cf.startswith(f"{prefix}-"):
-                canonical_product = prefix
-                break
+        if svg.name in CHAOS_VR_SYMBOL_SVGS or svg.name in CHAOS_VR_LOCKUP_SVGS:
+            canonical_product = "chaos-vr"
+        else:
+            for prefix in ("chaos-hub", "shaft", "chaos", "automatest", "omg"):
+                if svg_name_cf.startswith(f"{prefix}-"):
+                    canonical_product = prefix
+                    break
         attr_product = xml_root.attrib.get("data-product", "").casefold()
         if canonical_product and attr_product and not (attr_product == canonical_product or attr_product.startswith(f"{canonical_product}-")):
             errors.append(f"{label}: data-product {attr_product!r} mismatches filename brand {canonical_product!r}")
         product = canonical_product or attr_product
         is_dark = "dark" in svg_name_cf
         errors.extend(_audit_svg_tree(label, xml_root, product, is_dark, canvas_w, canvas_h))
+        errors.extend(_check_svg_space_separated_names(label, xml_root))
 
         if svg.name in wide_lockups:
             errors.extend(_check_caliber_svg_safety(label, text, xml_root))
@@ -1872,6 +2039,8 @@ def check_repo(root: Path) -> list[str]:
                     label, xml_root, canvas_w, canvas_h, wide_lockups[svg.name], report_stroke_errors=False
                 )
             )
+            if svg.name in CHAOS_VR_LOCKUP_SVGS:
+                errors.extend(_check_chaos_vr_emblem(label, svg.name, xml_root, canvas_w, canvas_h))
         elif svg.name in CALIBER_EXTRA_SVGS:
             exp_w, exp_h, exp_aria = CALIBER_EXTRA_SVGS[svg.name]
             errors.extend(_check_caliber_svg_safety(label, text, xml_root))
@@ -1879,6 +2048,8 @@ def check_repo(root: Path) -> list[str]:
                 errors.append(f"{label}: dimensions {canvas_w:g}x{canvas_h:g} != {exp_w:g}x{exp_h:g}")
             if xml_root.attrib.get("aria-label") != exp_aria:
                 errors.append(f"{label}: aria-label {xml_root.attrib.get('aria-label')!r} != {exp_aria!r}")
+            if svg.name in CHAOS_VR_SYMBOL_SVGS:
+                errors.extend(_check_chaos_vr_emblem(label, svg.name, xml_root, canvas_w, canvas_h))
         elif svg.name in ("lockup-light.svg", "lockup-dark.svg") or "lockup-" in svg_name_cf:
             if (canvas_w, canvas_h) != (LOCKUP_W, LOCKUP_H):
                 errors.append(f"{label}: lockup dimensions {canvas_w:g}x{canvas_h:g} != {int(LOCKUP_W)}x{int(LOCKUP_H)}")
@@ -1927,6 +2098,22 @@ def check_repo(root: Path) -> list[str]:
             continue
         if "automa-test" in dtext.casefold():
             errors.append(f"{doc_rel}: forbidden legacy AUTOMA-TEST string")
+        seen_joined: set[str] = set()
+        for m_joined in _JOINED_CHAOS_PRODUCT_RE.finditer(dtext):
+            bad_name = m_joined.group(0)
+            if bad_name not in seen_joined:
+                seen_joined.add(bad_name)
+                errors.append(f"{doc_rel}: non-canonical joined Chaos product name {bad_name!r} (use Space-Separated Title Case)")
+        if doc_rel == "profile/README.md":
+            dtext_visible = re.sub(r"<!--.*?-->", "", dtext, flags=re.S)
+            for prod_name in CHAOS_CANONICAL_PRODUCT_NAMES:
+                if not re.search(rf"\b{re.escape(prod_name)}\b", dtext_visible):
+                    errors.append(f"{doc_rel}: missing canonical Chaos product name {prod_name!r}")
+            img_targets = set(_extract_image_targets(dtext))
+            for vr_lockup in sorted(CHAOS_VR_LOCKUP_SVGS):
+                expected_url = f"https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/{vr_lockup}"
+                if expected_url not in img_targets:
+                    errors.append(f"{doc_rel}: missing Chaos VR lockup reference {vr_lockup!r}")
         errors.extend(_scan_text_legacy_hexes(doc_rel, dtext))
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")

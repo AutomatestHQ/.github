@@ -1365,6 +1365,214 @@ jobs:
         cba._split_srcset("a," * 20000)
         self.assertLess(time.monotonic() - t0, 0.5)
 
+    def test_chaos_vr_assets_and_space_separated_naming_contract(self) -> None:
+        self.assertEqual(cba.CALIBER_CANONICAL_NAMES.get("chaos-vr"), "Chaos VR")
+        for req_svg in (
+            "chaosvr-symbol.svg",
+            "chaos-vr-symbol-light.svg",
+            "chaos-vr-symbol-dark.svg",
+            "chaos-vr-favicon-32.svg",
+        ):
+            self.assertIn(req_svg, cba.CALIBER_EXTRA_SVGS)
+
+        readme = (REPO_ROOT / "profile" / "README.md").read_text(encoding="utf-8")
+        for prod_name in cba.CHAOS_CANONICAL_PRODUCT_NAMES:
+            self.assertIn(prod_name, readme)
+        self.assertIn("profile/assets/chaos-vr-lockup-dark.svg", readme)
+        self.assertIn("profile/assets/chaos-vr-lockup-light.svg", readme)
+
+        # Reject #005596 and missing Voxel Emerald accents in Chaos VR lockups & symbols.
+        for fname in (
+            "chaos-vr-lockup-light.svg",
+            "chaos-vr-lockup-dark.svg",
+            "chaosvr-symbol.svg",
+            "chaos-vr-symbol-light.svg",
+            "chaos-vr-symbol-dark.svg",
+            "chaos-vr-favicon-32.svg",
+        ):
+            with self.subTest(sapphire=fname), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                svg = root / "profile" / "assets" / fname
+                orig = svg.read_text(encoding="utf-8")
+                target_hex = "#64748B" if fname == "chaos-vr-symbol-dark.svg" else "#00335C"
+                svg.write_text(orig.replace(target_hex, "#005596", 1), encoding="utf-8")
+                errs = cba.check_repo(root)
+                self.assertTrue(any("Chaos* SVG must not contain #005596" in e for e in errs), errs)
+
+        # Tampered data-product="shaft" on chaosvr-symbol.svg still rejects #005596 via canonical_product.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaosvr-symbol.svg"
+            svg.write_text(
+                svg.read_text(encoding="utf-8")
+                .replace('data-product="chaos-vr"', 'data-product="shaft"', 1)
+                .replace("#00335C", "#005596", 1),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("Chaos* SVG must not contain #005596" in e for e in errs), errs)
+            self.assertTrue(any("mismatches filename brand 'chaos-vr'" in e for e in errs), errs)
+
+        for missing_hex in ("#3C8527", "#4ADE32"):
+            with self.subTest(missing_hex=missing_hex), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                svg = root / "profile" / "assets" / "chaos-vr-lockup-dark.svg"
+                svg.write_text(svg.read_text(encoding="utf-8").replace(missing_hex, "#FFFFFF"), encoding="utf-8")
+                errs = cba.check_repo(root)
+                self.assertTrue(any(f"missing required color {missing_hex}" in e for e in errs), errs)
+
+        # Reject hidden, <defs>, and zero-alpha decoy paths in Chaos VR symbols.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaos-vr-symbol-light.svg"
+            decoy = (
+                '<!-- SPDX-License-Identifier: MIT -->\n'
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" '
+                'role="img" aria-label="Chaos VR Green Lantern Voxel Emerald emblem (light)" data-geometry="caliber-v1" '
+                'data-product="chaos-vr" data-adaptive-layer="72dp" data-adaptive-transform="translate(18,18) scale(0.0703125)">'
+                '<defs><path d="M240 208L848 272Z" fill="#3C8527"/></defs>'
+                '<path d="M240 208L848 272Z" display="none" fill="#3C8527"/>'
+                '<path d="M448 480L576 480L576 544L448 544Z" fill="#4ADE3200"/>'
+                '<path d="M448 480L576 480L576 544L448 544Z" fill="rgba(74,222,50,0)"/>'
+                '<path d="M480 480L544 480L544 544L480 544Z" fill="#526378"/>'
+                "</svg>"
+            )
+            svg.write_text(decoy, encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("missing required color #3C8527" in e for e in errs), errs)
+            self.assertTrue(any("missing required color #4ADE32" in e for e in errs), errs)
+            self.assertTrue(any("Chaos VR adaptive max_r=" in e for e in errs), errs)
+
+        # Reject inner <g> transform shrinking, lockup emblem <g> transform tampering, viewBox tampering, and shear/rotation.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaos-vr-symbol-light.svg"
+            txt = svg.read_text(encoding="utf-8")
+            idx = txt.find("<path ")
+            svg.write_text(txt[:idx] + '<g transform="translate(460.8,460.8) scale(0.1)">' + txt[idx:].replace("</svg>", "</g></svg>"), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("Chaos VR adaptive max_r=" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaos-vr-lockup-light.svg"
+            svg.write_text(svg.read_text(encoding="utf-8").replace("translate(24,24) scale(0.1875)", "translate(20,24) scale(0.1875)", 1), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("Chaos VR lockup emblem <g> transform" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaosvr-symbol.svg"
+            svg.write_text(svg.read_text(encoding="utf-8").replace('viewBox="0 0 1024 1024"', 'viewBox="0 0 2048 2048"', 1), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("Chaos VR viewBox" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaos-vr-symbol-dark.svg"
+            # Sheared/rotated matrix centered at (54,54) must be rejected.
+            svg.write_text(
+                svg.read_text(encoding="utf-8").replace(
+                    "translate(18,18) scale(0.0703125)",
+                    "matrix(0.0703125,0.5,-0.5,0.0703125,274,-238)",
+                ),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("data-adaptive-transform" in e for e in errs), errs)
+
+        # Reject Chaos VR radius drift (too small < 28.5dp or exceeding 31.0dp) and tampered adaptive transform.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaosvr-symbol.svg"
+            # Shrink all paths to a tiny box near center -> max_r < 28.5dp.
+            shrunk = (
+                '<!-- SPDX-License-Identifier: MIT -->\n'
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" '
+                'role="img" aria-label="Chaos VR app icon (1024x1024)" data-geometry="caliber-v1" '
+                'data-product="chaos-vr" data-adaptive-layer="72dp" data-adaptive-transform="translate(18,18) scale(0.0703125)">'
+                '<rect x="16" y="16" width="992" height="992" rx="220" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="16"/>'
+                '<path d="M480 480L544 480L544 544L480 544Z" fill="#3C8527"/>'
+                '<path d="M496 496L528 496L528 528L496 528Z" fill="#4ADE32"/>'
+                "</svg>"
+            )
+            svg.write_text(shrunk, encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("Chaos VR adaptive max_r=" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaos-vr-symbol-light.svg"
+            svg.write_text(
+                svg.read_text(encoding="utf-8").replace("M240 208", "M20 20", 1),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("Chaos VR adaptive max_r=" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaos-vr-symbol-dark.svg"
+            svg.write_text(
+                svg.read_text(encoding="utf-8").replace("scale(0.0703125)", "scale(0.01)"),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("data-adaptive-transform" in e for e in errs), errs)
+
+        # Reject missing Chaos VR assets.
+        for missing_svg in ("chaos-vr-lockup-dark.svg", "chaosvr-symbol.svg", "chaos-vr-favicon-32.svg"):
+            with self.subTest(missing=missing_svg), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                (root / "profile" / "assets" / missing_svg).unlink()
+                errs = cba.check_repo(root)
+                self.assertTrue(any(missing_svg in e for e in errs), errs)
+
+        # Reject joined CamelCase Chaos product names (including underscore-adjacent) in README.md, profile/README.md, and SVG metadata.
+        for joined in ("ChaosControl", "ChaosTerminal", "ChaosVR", "ChaosHub", "ChaosEngine", "ChaosCut", "icon_ChaosVR", "ChaosControl_app"):
+            with self.subTest(joined_readme=joined), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                p = root / "profile" / "README.md"
+                p.write_text(p.read_text(encoding="utf-8") + f"\n{joined}\n", encoding="utf-8")
+                errs = cba.check_repo(root)
+                self.assertTrue(any("non-canonical joined Chaos product name" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            rd = root / "README.md"
+            rd.write_text(rd.read_text(encoding="utf-8") + "\nChaosEngine\n", encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("README.md: non-canonical joined Chaos product name 'ChaosEngine'" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaoscontrol-symbol.svg"
+            svg.write_text(svg.read_text(encoding="utf-8").replace("Caliber Chaos Control", "Caliber ChaosControl", 1), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("non-canonical joined Chaos product name 'ChaosControl'" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "chaos-vr-lockup-light.svg"
+            svg.write_text(svg.read_text(encoding="utf-8").replace('aria-label="Chaos VR"', 'aria-label="ChaosVR"', 1), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("non-canonical joined Chaos product name 'ChaosVR'" in e for e in errs), errs)
+
+        # Reject missing or HTML-commented-only Chaos VR product name / lockup references in profile/README.md.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            p = root / "profile" / "README.md"
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                .replace("Chaos VR", "VR Player")
+                .replace("chaos-vr-lockup-dark.svg", "chaos-cut-lockup-dark.svg")
+                + "\n<!-- Chaos VR https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-vr-lockup-dark.svg -->\n",
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("missing canonical Chaos product name 'Chaos VR'" in e for e in errs), errs)
+            self.assertTrue(any("missing Chaos VR lockup reference 'chaos-vr-lockup-dark.svg'" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()
