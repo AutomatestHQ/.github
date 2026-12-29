@@ -69,6 +69,7 @@ CALIBER_CANONICAL_NAMES: dict[str, str] = {
     "omg": "One More Game",
 }
 CALIBER_EXTRA_SVGS: dict[str, tuple[float, float, str]] = {
+    "automatest-wordmark.svg": (2048.0, 440.0, "Automatest"),
     "automatest-wordmark-caliber.svg": (1120.0, 240.0, "Automatest"),
     "omg-symbol-primary.svg": (1024.0, 1024.0, "One More Game"),
     "omg-favicon-32.svg": (32.0, 32.0, "One More Game"),
@@ -128,6 +129,16 @@ _ASSET_URL_RE = re.compile(
     rf"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?({_PATH_SEP_UNIT}+)raw\.githubusercontent\.com({_PATH_SEP_UNIT}[^\s\"'<>`)]*)",
     re.I,
 )
+_GH_BLOB_ASSET_RE = re.compile(
+    rf"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?({_PATH_SEP_UNIT}+)(?:www\.)?github\.com({_PATH_SEP_UNIT}AutomatestHQ{_PATH_SEP_UNIT}\.github{_PATH_SEP_UNIT}(?:raw|blob){_PATH_SEP_UNIT}[^\s\"'<>`)]*)",
+    re.I,
+)
+_HTML_IMG_ATTR_RE = re.compile(
+    r"<(?:img|source)\b[^>]*?\b(?:src|srcset)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))",
+    re.I,
+)
+_MD_IMG_RE = re.compile(r"!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)")
+_PRIVATE_REPO_URL_RE = re.compile(r"github\.com/AutomatestHQ/chaos-hub(?:[/?#)\s\"'<>]|$)", re.I)
 _LOCAL_ASSET_RE = re.compile(
     rf"(?:^|[\s(\"'=/\\`])(?:\.([/\\]))?(profile{_PATH_SEP_UNIT}[A-Za-z0-9._%/\\-]*)",
     re.I,
@@ -1495,11 +1506,57 @@ def _validate_png(path: Path) -> tuple[tuple[int, int], str]:
 
 def _check_badge_urls(label: str, text: str) -> list[str]:
     errors: list[str] = []
-    for url in _SHIELDS_URL_RE.findall(text):
+    for raw_url in _SHIELDS_URL_RE.findall(text):
+        url = _decode_percent_path(raw_url)
         for hx in sorted(BANNED_BADGE_HEXES):
-            pat = re.compile(rf"(?:-|(?:label)?color[AB]?=(?:%23|#)?){re.escape(hx)}(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"'#)\s]|$)", re.I)
+            pat = re.compile(
+                rf"(?:-|(?:label|logo)?color[AB]?=#?){re.escape(hx)}(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"'#)\s]|$)",
+                re.I,
+            )
             if pat.search(url):
-                errors.append(f"{label}: shields badge uses disallowed hex #{hx} in {url}")
+                errors.append(f"{label}: shields badge uses disallowed hex #{hx} in {raw_url}")
+    return errors
+
+
+def _extract_image_targets(dtext: str) -> list[str]:
+    targets: list[str] = []
+    for m in _HTML_IMG_ATTR_RE.finditer(dtext):
+        raw_val = next((g for g in m.groups() if g is not None), "").strip()
+        if not raw_val:
+            continue
+        if re.search(r"\bsrcset\s*=", m.group(0), re.I):
+            for part in raw_val.split(","):
+                tok = part.strip().split()
+                if tok:
+                    targets.append(tok[0])
+        else:
+            targets.append(raw_val)
+    for m in _MD_IMG_RE.finditer(dtext):
+        tgt = next((g for g in m.groups() if g is not None), "").strip()
+        if tgt:
+            targets.append(tgt)
+    return targets
+
+
+def _check_doc_relative_images(doc_rel: str, doc_dir: Path, dtext: str, root: Path) -> list[str]:
+    errors: list[str] = []
+    for target in _extract_image_targets(dtext):
+        low = target.lower()
+        if low.startswith(("http://", "https://", "//", "data:", "mailto:", "#")):
+            continue
+        path_only = re.split(r"[?#]", target, maxsplit=1)[0]
+        if not path_only:
+            continue
+        if path_only.replace("\\", "/").lstrip("./").lower().startswith("profile/"):
+            continue
+        decoded = _decode_percent_path(path_only) if "%" in path_only else path_only
+        norm = decoded.replace("\\", "/")
+        if "\x00" in norm or norm.startswith("/") or ".." in norm.split("/"):
+            errors.append(f"{doc_rel}: broken relative image link {target}")
+            continue
+        _, img_err = _read_contained_bytes(doc_dir / norm, root, f"{doc_rel}: relative image link {target}")
+        if img_err is not None:
+            errors.append(f"{doc_rel}: broken relative image link {target}")
     return errors
 
 
@@ -1641,7 +1698,30 @@ def check_repo(root: Path) -> list[str]:
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
         errors.extend(_check_badge_urls(doc_rel, dtext))
+        if _PRIVATE_REPO_URL_RE.search(dtext):
+            errors.append(f"{doc_rel}: forbidden private repository URL AutomatestHQ/chaos-hub")
+        errors.extend(_check_doc_relative_images(doc_rel, doc.parent, dtext, root))
         masked = list(dtext)
+        for m in _GH_BLOB_ASSET_RE.finditer(dtext):
+            scheme, auth_sep, raw_tail = m.groups()
+            norm_tail = re.sub(r"^(?:/)*AutomatestHQ/\.github/(?:raw|blob)/", "/AutomatestHQ/.github/", raw_tail.replace("\\", "/"), count=1, flags=re.I)
+            parsed = _parse_raw_asset_url(norm_tail)
+            if parsed is None:
+                continue
+            ref, fname, bad_prefix = parsed
+            s, e = m.span()
+            masked[s:e] = [" "] * (e - s)
+            target_label = fname or raw_tail
+            if (scheme or "").lower() != "https" or auth_sep != "//" or _has_active_scheme_before_ws(dtext, s):
+                errors.append(f"{doc_rel}: raw asset URL must use https:// for {target_label}")
+            if ref != "main":
+                errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {target_label}")
+            if not fname:
+                if bad_prefix:
+                    errors.append(f"{doc_rel}: non-canonical asset reference {raw_tail}")
+                errors.append(f"{doc_rel}: broken asset reference {raw_tail}")
+            else:
+                errors.extend(_check_asset_ref_path(doc_rel, fname, assets, assets_base, is_local=False, bad_prefix_sep=bad_prefix))
         for m in _ASSET_URL_RE.finditer(dtext):
             scheme, auth_sep, raw_tail = m.groups()
             parsed = _parse_raw_asset_url(raw_tail)

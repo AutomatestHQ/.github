@@ -1228,6 +1228,65 @@ jobs:
             self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_geo), 1, errs_geo)
             self.assertTrue(any("wide lockup optical gap=" in e for e in errs_geo), errs_geo)
 
+    def test_profile_readme_contract_wordmark_and_hardened_checks(self) -> None:
+        self.assertIn("automatest-wordmark.svg", cba.CALIBER_EXTRA_SVGS)
+        readme = (REPO_ROOT / "profile" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Python 3.11+", readme)
+        self.assertIn("10 Coding Hosts", readme)
+        self.assertNotIn("Python 3.14+", readme)
+        self.assertNotIn("8+ Coding Hosts", readme)
+        self.assertIn("Chaos Hub On-Prem", readme)
+        self.assertNotIn("github.com/AutomatestHQ/chaos-hub", readme)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            (root / "profile" / "assets" / "automatest-wordmark.svg").unlink()
+            errs = cba.check_repo(root)
+            self.assertTrue(any("automatest-wordmark.svg: required Caliber Duo SVG missing" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            p = root / "profile" / "README.md"
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                + '\n<img src="assets/hero-light.png" alt="ok">\n'
+                + '![ok](./assets/hero-dark.png)\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            p = root / "profile" / "README.md"
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                + '\n<img src="assets/missing-rel.png" alt="bad">\n'
+                + '<source srcset="./assets/missing-srcset.svg 1x">\n'
+                + '![bad](assets/missing-md.png)\n'
+                + '![trav](../README.md)\n'
+                + '<img src="https://github.com/AutomatestHQ/.github/raw/main/profile/assets/missing-blob.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/.github/blob/dev/profile/assets/hero-light.png">\n'
+                + '<img src="https://img.shields.io/badge/a-b-005596?logoColor=06080D">\n'
+                + '<img src="https://img.shields.io/badge/a-b?color=%23%30%36%30%38%30%44">\n'
+                + '<img src="https://img.shields.io/badge/a-b?colorA=00796B&colorB=526378">\n'
+                + '[private](https://github.com/AutomatestHQ/chaos-hub)\n',
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            for needle in (
+                "broken relative image link assets/missing-rel.png",
+                "broken relative image link ./assets/missing-srcset.svg",
+                "broken relative image link assets/missing-md.png",
+                "broken relative image link ../README.md",
+                "broken asset reference missing-blob.png",
+                "non-main ref 'dev' for hero-light.png",
+                "disallowed hex #06080D",
+                "disallowed hex #00796B",
+                "disallowed hex #526378",
+                "forbidden private repository URL AutomatestHQ/chaos-hub",
+            ):
+                self.assertTrue(any(needle in e for e in errs), f"missing {needle!r} in {errs}")
+
 
 if __name__ == "__main__":
     unittest.main()
