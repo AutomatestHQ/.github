@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import colorsys
 import hashlib
+import html
 import json
 import math
 import re
@@ -13,6 +14,7 @@ import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
+from html.parser import HTMLParser
 from pathlib import Path
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
@@ -123,22 +125,30 @@ _TF_OP_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 _URL_FUNC_RE = re.compile(r"url\s*\([^)]*\)", re.I)
 _HEX_RE = re.compile(r"#([0-9a-fA-F]{3,8})(?![0-9a-fA-F])")
 _FUNC_COLOR_RE = re.compile(r"(rgba?|hsla?)\s*\(([^)]*)\)", re.I)
-_SHIELDS_URL_RE = re.compile(r"(?:https?:)?//img\.shields\.io/(?:badge|static/v1)[^\s\"'<>`)]*", re.I)
+_SHIELDS_URL_RE = re.compile(
+    r"(?:https?:)?//img\.shields\.io/(?:badge|static/v1)(?:[^\s\"'<>`()]|\([^)\s\"'<>`]*\))*",
+    re.I,
+)
 _PATH_SEP_UNIT = r"(?:[/\\]|%2[fF]|%5[cC])"
 _ASSET_URL_RE = re.compile(
     rf"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?({_PATH_SEP_UNIT}+)raw\.githubusercontent\.com({_PATH_SEP_UNIT}[^\s\"'<>`)]*)",
     re.I,
 )
 _GH_BLOB_ASSET_RE = re.compile(
-    rf"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?({_PATH_SEP_UNIT}+)(?:www\.)?github\.com({_PATH_SEP_UNIT}AutomatestHQ{_PATH_SEP_UNIT}\.github{_PATH_SEP_UNIT}(?:raw|blob){_PATH_SEP_UNIT}[^\s\"'<>`)]*)",
+    r"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?((?:[/\\]|%2[fF]|%5[cC]){2,})((?:[^\s\"'<>`)/\\]+@)?(?:www\.)?github\.com(?::\d+)?(?:[/\\]|%2[fF]|%5[cC])[^\s\"'<>`)]*)",
     re.I,
 )
-_HTML_IMG_ATTR_RE = re.compile(
-    r"<(?:img|source)\b[^>]*?\b(?:src|srcset)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))",
+_PRIVATE_REPO_URL_RE = re.compile(
+    r"(?:raw\.githubusercontent\.com/|api\.github\.com/repos/|(?:www\.)?github\.com[:/]+)AutomatestHQ/chaos-hub(?![a-zA-Z0-9_-])",
     re.I,
 )
-_MD_IMG_RE = re.compile(r"!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)")
-_PRIVATE_REPO_URL_RE = re.compile(r"github\.com/AutomatestHQ/chaos-hub(?:[/?#)\s\"'<>]|$)", re.I)
+_BADGE_HEX_ALT = "|".join(re.escape(hx) for hx in sorted(BANNED_BADGE_HEXES))
+_BADGE_HEX_PAT = re.compile(
+    rf"(?:-|(?:label|logo)?color[AB]?=\s*#?)({_BADGE_HEX_ALT})(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"'#)\s]|$)",
+    re.I,
+)
+_BADGE_FUNC_COLOR_RE = re.compile(r"(?:label|logo)?color[AB]?=\s*((?:rgba?|hsla?)\([^)]*\))", re.I)
+_MD_REF_DEF_RE = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))", re.M)
 _LOCAL_ASSET_RE = re.compile(
     rf"(?:^|[\s(\"'=/\\`])(?:\.([/\\]))?(profile{_PATH_SEP_UNIT}[A-Za-z0-9._%/\\-]*)",
     re.I,
@@ -1504,38 +1514,163 @@ def _validate_png(path: Path) -> tuple[tuple[int, int], str]:
     return _validate_png_bytes(path.read_bytes())
 
 
+def _decode_url_fully(raw: str, max_passes: int = 10) -> str:
+    cur = html.unescape(raw)
+    for _ in range(max_passes):
+        nxt = urllib.parse.unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
 def _check_badge_urls(label: str, text: str) -> list[str]:
     errors: list[str] = []
     for raw_url in _SHIELDS_URL_RE.findall(text):
-        url = _decode_percent_path(raw_url)
-        for hx in sorted(BANNED_BADGE_HEXES):
-            pat = re.compile(
-                rf"(?:-|(?:label|logo)?color[AB]?=#?){re.escape(hx)}(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"'#)\s]|$)",
-                re.I,
-            )
-            if pat.search(url):
+        url = _decode_url_fully(raw_url)
+        seen_hx: set[str] = set()
+        for m in _BADGE_HEX_PAT.finditer(url):
+            hx = m.group(1).upper()
+            if hx not in seen_hx:
+                seen_hx.add(hx)
                 errors.append(f"{label}: shields badge uses disallowed hex #{hx} in {raw_url}")
+        for fm in _BADGE_FUNC_COLOR_RE.finditer(url):
+            cols, _ = _normalize_colors(fm.group(1))
+            for col in cols:
+                hx = col.lstrip("#").upper()
+                if hx in BANNED_BADGE_HEXES and hx not in seen_hx:
+                    seen_hx.add(hx)
+                    errors.append(f"{label}: shields badge uses disallowed hex #{hx} in {raw_url}")
     return errors
 
 
-def _extract_image_targets(dtext: str) -> list[str]:
-    targets: list[str] = []
-    for m in _HTML_IMG_ATTR_RE.finditer(dtext):
-        raw_val = next((g for g in m.groups() if g is not None), "").strip()
-        if not raw_val:
-            continue
-        if re.search(r"\bsrcset\s*=", m.group(0), re.I):
-            for part in raw_val.split(","):
-                tok = part.strip().split()
-                if tok:
-                    targets.append(tok[0])
+def _split_srcset(srcset: str) -> list[str]:
+    urls: list[str] = []
+    i = 0
+    n = len(srcset)
+    while i < n:
+        while i < n and srcset[i] in " \t\r\n,":
+            i += 1
+        if i >= n:
+            break
+        start = i
+        if srcset[i:].lower().startswith("data:"):
+            comma = srcset.find(",", i)
+            if comma == -1:
+                urls.append(srcset[start:].strip().split()[0])
+                break
+            i = comma + 1
+            while i < n and srcset[i] not in " \t\r\n,":
+                i += 1
+            urls.append(srcset[start:i].strip())
         else:
-            targets.append(raw_val)
-    for m in _MD_IMG_RE.finditer(dtext):
-        tgt = next((g for g in m.groups() if g is not None), "").strip()
-        if tgt:
-            targets.append(tgt)
+            while i < n and srcset[i] not in " \t\r\n,":
+                i += 1
+            urls.append(srcset[start:i].strip())
+        while i < n and srcset[i] != ",":
+            i += 1
+        i += 1
+    return [u for u in urls if u]
+
+
+class _ImgTagParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.targets: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() not in ("img", "source"):
+            return
+        for k, v in attrs:
+            kl = k.lower()
+            if not v:
+                continue
+            if kl == "src":
+                self.targets.append(v.strip())
+            elif kl == "srcset":
+                self.targets.extend(_split_srcset(v))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+
+def _extract_md_image_targets(text: str) -> list[str]:
+    ref_defs = {
+        m.group(1).strip().casefold(): (m.group(2) or m.group(3) or "").strip()
+        for m in _MD_REF_DEF_RE.finditer(text)
+    }
+    targets: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        start = text.find("![", i)
+        if start == -1:
+            break
+        # Parse balanced alt text [...]
+        depth = 1
+        j = start + 2
+        while j < n and depth > 0:
+            ch = text[j]
+            if ch == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+            j += 1
+        if depth != 0:
+            break
+        alt_text = text[start + 2 : j - 1]
+        if j < n and text[j] == "(":
+            k = j + 1
+            while k < n and text[k] in " \t\r\n":
+                k += 1
+            if k < n and text[k] == "<":
+                end_ang = text.find(">", k + 1)
+                if end_ang != -1:
+                    targets.append(text[k + 1 : end_ang].strip())
+                    i = end_ang + 1
+                    continue
+            dest_start = k
+            pdepth = 0
+            while k < n:
+                ch = text[k]
+                if ch == "\\" and k + 1 < n:
+                    k += 2
+                    continue
+                if ch == "(":
+                    pdepth += 1
+                elif ch == ")":
+                    if pdepth == 0:
+                        break
+                    pdepth -= 1
+                elif ch in " \t\r\n" and pdepth == 0:
+                    break
+                k += 1
+            dest = text[dest_start:k].strip()
+            if dest:
+                targets.append(dest)
+            i = k + 1
+            continue
+        if j < n and text[j] == "[":
+            end_ref = text.find("]", j + 1)
+            if end_ref != -1:
+                ref_key = (text[j + 1 : end_ref].strip() or alt_text.strip()).casefold()
+                if ref_key in ref_defs and ref_defs[ref_key]:
+                    targets.append(ref_defs[ref_key])
+                i = end_ref + 1
+                continue
+        i = j
     return targets
+
+
+def _extract_image_targets(dtext: str) -> list[str]:
+    parser = _ImgTagParser()
+    parser.feed(dtext)
+    parser.close()
+    no_comments = re.sub(r"<!--.*?-->", "", dtext, flags=re.S)
+    return parser.targets + _extract_md_image_targets(no_comments)
 
 
 def _check_doc_relative_images(doc_rel: str, doc_dir: Path, dtext: str, root: Path) -> list[str]:
@@ -1547,17 +1682,63 @@ def _check_doc_relative_images(doc_rel: str, doc_dir: Path, dtext: str, root: Pa
         path_only = re.split(r"[?#]", target, maxsplit=1)[0]
         if not path_only:
             continue
-        if path_only.replace("\\", "/").lstrip("./").lower().startswith("profile/"):
-            continue
-        decoded = _decode_percent_path(path_only) if "%" in path_only else path_only
-        norm = decoded.replace("\\", "/")
-        if "\x00" in norm or norm.startswith("/") or ".." in norm.split("/"):
+        if "\\" in path_only:
             errors.append(f"{doc_rel}: broken relative image link {target}")
             continue
-        _, img_err = _read_contained_bytes(doc_dir / norm, root, f"{doc_rel}: relative image link {target}")
+        decoded = _decode_url_fully(path_only) if "%" in path_only else path_only
+        if "\x00" in decoded or "\\" in decoded or decoded.startswith("/") or ".." in decoded.split("/"):
+            errors.append(f"{doc_rel}: broken relative image link {target}")
+            continue
+        _, img_err = _read_contained_bytes(doc_dir / decoded, root, f"{doc_rel}: relative image link {target}")
         if img_err is not None:
             errors.append(f"{doc_rel}: broken relative image link {target}")
     return errors
+
+
+def _has_private_repo_url(dtext: str) -> bool:
+    for candidate in (dtext, _decode_url_fully(dtext)):
+        norm = re.sub(r"/+", "/", candidate.replace("\\", "/"))
+        if _PRIVATE_REPO_URL_RE.search(norm):
+            return True
+    return False
+
+
+def _check_github_asset_url(doc_rel: str, scheme: str | None, auth_sep: str, raw_tail: str, dtext: str, start: int, assets: Path, assets_base: Path) -> list[str]:
+    decoded_tail = _decode_url_fully(raw_tail)
+    norm_tail = re.sub(r"/+", "/", decoded_tail.replace("\\", "/"))
+    m_repo = re.match(r"^(?:([^/]+)@)?(?:www\.)?github\.com(:\d+)?/AutomatestHQ/\.github/(raw|blob)/([^/?#]+)(/[^?#]*)?([?#].*)?$", norm_tail, re.I)
+    if m_repo is None:
+        return []
+    userinfo, port, mode, ref, rest, qfrag = m_repo.groups()
+    rest = rest or ""
+    qfrag = qfrag or ""
+    if not rest.lower().startswith("/profile/assets/"):
+        return []
+    raw_fname = rest[len("/profile/assets/"):]
+    errs: list[str] = []
+    if (
+        (scheme or "").lower() != "https"
+        or auth_sep != "//"
+        or userinfo is not None
+        or port is not None
+        or _has_active_scheme_before_ws(dtext, start)
+    ):
+        errs.append(f"{doc_rel}: raw asset URL must use https:// for {raw_fname or raw_tail}")
+    if ref != "main":
+        errs.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {raw_fname or raw_tail}")
+    if mode.lower() == "blob":
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(f"https://github.com{qfrag}").query)
+        raw_vals = [v.lower() for v in query.get("raw", [])]
+        if not any(v in ("true", "1") for v in raw_vals):
+            errs.append(f"{doc_rel}: github.com /blob/ image URL missing ?raw=true for {raw_fname or raw_tail}")
+    had_bad = "\\" in raw_tail or "//" in raw_tail or "%" in raw_tail
+    if not raw_fname:
+        if had_bad:
+            errs.append(f"{doc_rel}: non-canonical asset reference {raw_tail}")
+        errs.append(f"{doc_rel}: broken asset reference {raw_tail}")
+    else:
+        errs.extend(_check_asset_ref_path(doc_rel, raw_fname, assets, assets_base, is_local=False, bad_prefix_sep=had_bad))
+    return errs
 
 
 def check_repo(root: Path) -> list[str]:
@@ -1698,30 +1879,17 @@ def check_repo(root: Path) -> list[str]:
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
         errors.extend(_check_badge_urls(doc_rel, dtext))
-        if _PRIVATE_REPO_URL_RE.search(dtext):
+        if _has_private_repo_url(dtext):
             errors.append(f"{doc_rel}: forbidden private repository URL AutomatestHQ/chaos-hub")
         errors.extend(_check_doc_relative_images(doc_rel, doc.parent, dtext, root))
         masked = list(dtext)
         for m in _GH_BLOB_ASSET_RE.finditer(dtext):
             scheme, auth_sep, raw_tail = m.groups()
-            norm_tail = re.sub(r"^(?:/)*AutomatestHQ/\.github/(?:raw|blob)/", "/AutomatestHQ/.github/", raw_tail.replace("\\", "/"), count=1, flags=re.I)
-            parsed = _parse_raw_asset_url(norm_tail)
-            if parsed is None:
-                continue
-            ref, fname, bad_prefix = parsed
-            s, e = m.span()
-            masked[s:e] = [" "] * (e - s)
-            target_label = fname or raw_tail
-            if (scheme or "").lower() != "https" or auth_sep != "//" or _has_active_scheme_before_ws(dtext, s):
-                errors.append(f"{doc_rel}: raw asset URL must use https:// for {target_label}")
-            if ref != "main":
-                errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {target_label}")
-            if not fname:
-                if bad_prefix:
-                    errors.append(f"{doc_rel}: non-canonical asset reference {raw_tail}")
-                errors.append(f"{doc_rel}: broken asset reference {raw_tail}")
-            else:
-                errors.extend(_check_asset_ref_path(doc_rel, fname, assets, assets_base, is_local=False, bad_prefix_sep=bad_prefix))
+            gh_errs = _check_github_asset_url(doc_rel, scheme, auth_sep, raw_tail, dtext, m.start(), assets, assets_base)
+            if gh_errs or re.match(r"^(?:[^/\\]+@)?(?:www\.)?github\.com(?::\d+)?[/\\]+AutomatestHQ[/\\]+\.github[/\\]+(?:raw|blob)[/\\]+", _decode_url_fully(raw_tail), re.I):
+                s, e = m.span()
+                masked[s:e] = [" "] * (e - s)
+                errors.extend(gh_errs)
         for m in _ASSET_URL_RE.finditer(dtext):
             scheme, auth_sep, raw_tail = m.groups()
             parsed = _parse_raw_asset_url(raw_tail)
