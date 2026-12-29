@@ -52,7 +52,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
       </a>
       <br/><br/>
       <strong><a href="https://github.com/AutomatestHQ/chaos-engine">Chaos Engine</a></strong><br/>
-      <sub><code>Python 3.14+</code> · <code>8+ Coding Hosts</code> · <code>&lt;= 9.5 KiB L0</code> · <code>Zero Telemetry</code></sub>
+      <sub><code>Python 3.11+</code> · <code>10 Coding Hosts</code> · <code>&lt;= 9.5 KiB L0</code> · <code>Zero Telemetry</code></sub>
       <p>Provider-neutral working contract and SDLC harness (<strong>ChaosSkills</strong>, <strong>ChaosBrain</strong>, <strong>ChaosHooks</strong>, <strong>ChaosInstaller</strong>) enforcing pre-tool safety gates, persistent AST/symbol memory, and fresh-context adversarial verification.</p>
       <p><a href="https://github.com/AutomatestHQ/chaos-engine">Repository</a> · <a href="https://docs.automatest.org/chaos/">Docs</a> · <a href="https://github.com/AutomatestHQ/chaos-engine/blob/main/ROADMAP.md">Roadmap</a></p>
     </td>
@@ -130,9 +130,9 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
         <img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/chaos-hub-lockup-light.svg" alt="Chaos Hub" height="48">
       </picture>
       <br/><br/>
-      <strong>Chaos Hub</strong><br/>
-      <sub><code>On-Prem Appliance</code> · <code>Enterprise</code></sub>
-      <p>Self-hosted multi-agent team brain, signed policy control plane, audit ledger, and QA intelligence appliance (<a href="mailto:info@automatest.org">inquire</a>).</p>
+      <strong>Chaos Hub On-Prem</strong><br/>
+      <sub><code>On-Prem Appliance</code> · <code>Enterprise Control Plane</code></sub>
+      <p>Self-hosted enterprise control plane — multi-agent team brain, signed policy enforcement, audit ledger, and QA intelligence appliance (<a href="mailto:info@automatest.org">inquire</a>).</p>
     </td>
     <td width="33%" valign="top">
       <picture>
@@ -154,7 +154,7 @@ Official open-source engineering and curriculum home of **[Automatest](https://w
 
 ### 1. Equip Your AI Coding Agents with Chaos Engine
 
-Install once at user level across **Claude Code**, **Codex**, **Grok CLI**, **GitHub Copilot CLI**, **OpenCode**, **Antigravity**, and **Cursor**, then verify host health:
+Install once at user level across **Claude Code**, **Codex**, **Grok CLI**, **GitHub Copilot CLI**, **OpenCode**, **Antigravity**, **Cursor**, **Gemini CLI**, plus instruction-only bots (**Grok Bot**, **OpenBot**), then verify host health:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/main/install.sh | sh

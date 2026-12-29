@@ -1228,6 +1228,143 @@ jobs:
             self.assertEqual(sum("negative stroke-width '-1'" in e for e in errs_geo), 1, errs_geo)
             self.assertTrue(any("wide lockup optical gap=" in e for e in errs_geo), errs_geo)
 
+    def test_profile_readme_contract_wordmark_and_hardened_checks(self) -> None:
+        self.assertIn("automatest-wordmark.svg", cba.CALIBER_EXTRA_SVGS)
+        readme = (REPO_ROOT / "profile" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Python 3.11+", readme)
+        self.assertIn("10 Coding Hosts", readme)
+        self.assertNotIn("Python 3.14+", readme)
+        self.assertNotIn("8+ Coding Hosts", readme)
+        for host in (
+            "Claude Code", "Codex", "Grok CLI", "GitHub Copilot CLI", "OpenCode",
+            "Antigravity", "Cursor", "Gemini CLI", "Grok Bot", "OpenBot",
+        ):
+            self.assertIn(host, readme)
+        self.assertIn("Chaos Hub On-Prem", readme)
+        self.assertNotIn("github.com/AutomatestHQ/chaos-hub", readme)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            (root / "profile" / "assets" / "automatest-wordmark.svg").unlink()
+            errs = cba.check_repo(root)
+            self.assertTrue(any("automatest-wordmark.svg: required Caliber Duo SVG missing" in e for e in errs), errs)
+
+        # Valid relative refs, data: URI srcset commas, and commented-out tags pass cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            p = root / "profile" / "README.md"
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                + '\n<img src="assets/hero-light.png" alt="ok">\n'
+                + '![ok](./assets/hero-dark.png)\n'
+                + '<source srcset="data:image/png;base64,iVBORw0KGgo= 1x, assets/hero-light.png 2x">\n'
+                + '<!-- <img src="assets/missing-commented.png"> -->\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            p = root / "profile" / "README.md"
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                + '\n<img src="assets/missing-rel.png" alt="bad">\n'
+                + '<img src="assets\\hero-light.png" alt="bs">\n'
+                + '<img src="assets/hero-light.png" srcset="assets/missing-2nd.png 2x">\n'
+                + '<img title="a > b" src="assets/missing-gt.png">\n'
+                + '<img src="profile/assets/hero-light.png" alt="wrong-base">\n'
+                + '<img src="profile/missing.png" alt="no-assets">\n'
+                + '<source srcset="./assets/missing-srcset.svg 1x">\n'
+                + '![bad](assets/missing-md.png)\n'
+                + '![logo [v2]](assets/missing-nested.png)\n'
+                + '![paren](assets/missing(1).png)\n'
+                + '![missing][refimg]\n'
+                + '[refimg]: assets/missing-ref.png\n'
+                + '![trav](../README.md)\n'
+                + '<img src="https://github.com/AutomatestHQ/.github//raw/main/profile/assets/missing-blob.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/%2egithub/raw/main/profile/assets/missing-pct.png">\n'
+                + '<img src="https://evil@github.com/AutomatestHQ/.github/raw/main/profile/assets/hero-light.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/.github/blob/dev/profile/assets/hero-light.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/.github/blob/main/profile/assets/hero-light.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/.github\\blob\\main\\profile\\assets\\hero-light.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/.github/raw/refs/heads/dev/profile/assets/hero-light.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/.github/raw/main/foo/../profile/assets/missing-dot.png">\n'
+                + '<img src="https://evil%2f@github.com/AutomatestHQ/.github/raw/main/profile/assets/hero-light.png">\n'
+                + 'foo ![unclosed\n![after-unclosed](assets/missing-after-unclosed.png)\n'
+                + '![shortcut]\n[shortcut]: assets/missing-shortcut.png\n'
+                + '<img src="https://img.shields.io/badge/a-b-005596?logoColor=06080D">\n'
+                + '<img src="https://img.shields.io/badge/a-b?color=%23%30%36%30%38%30%44">\n'
+                + '<img src="https://img.shields.io/badge/a-b?color=&#x23;474747">\n'
+                + '<img src="https://img.shields.io/badge/a-b?logoColor=%200A6FBF">\n'
+                + '<img src="https://img.shields.io/badge/a-b?color=rgb(16,20,28)">\n'
+                + '<img src="https://img.shields.io/badge/a-b?colorA=00796B&colorB=526378">\n',
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            for needle in (
+                "broken relative image link assets/missing-rel.png",
+                "broken relative image link assets\\hero-light.png",
+                "broken relative image link assets/missing-2nd.png",
+                "broken relative image link assets/missing-gt.png",
+                "broken relative image link profile/assets/hero-light.png",
+                "broken relative image link profile/missing.png",
+                "broken relative image link ./assets/missing-srcset.svg",
+                "broken relative image link assets/missing-md.png",
+                "broken relative image link assets/missing-nested.png",
+                "broken relative image link assets/missing(1).png",
+                "broken relative image link assets/missing-ref.png",
+                "broken relative image link ../README.md",
+                "broken asset reference missing-blob.png",
+                "non-canonical asset reference missing-blob.png",
+                "broken asset reference missing-pct.png",
+                "raw asset URL must use https:// for hero-light.png",
+                "non-main ref 'dev' for hero-light.png",
+                "blob/ image URL missing ?raw=true for hero-light.png",
+                "non-main ref 'refs/heads/dev' for hero-light.png",
+                "broken asset reference missing-dot.png",
+                "broken relative image link assets/missing-after-unclosed.png",
+                "broken relative image link assets/missing-shortcut.png",
+                "disallowed hex #06080D",
+                "disallowed hex #474747",
+                "disallowed hex #0A6FBF",
+                "disallowed hex #10141C",
+                "disallowed hex #00796B",
+                "disallowed hex #526378",
+            ):
+                self.assertTrue(any(needle in e for e in errs), f"missing {needle!r} in {errs}")
+            # Both logoColor=06080D and percent-encoded color=%23... trigger independently.
+            self.assertEqual(sum("disallowed hex #06080D" in e for e in errs), 2, errs)
+
+        for priv_url in (
+            "https://github.com/AutomatestHQ/chaos-hub",
+            "git@github.com:AutomatestHQ/chaos-hub.git",
+            "https://raw.githubusercontent.com/AutomatestHQ/chaos-hub/main/README.md",
+            "https://api.github.com/repos/AutomatestHQ/chaos-hub",
+            "https://github.com/AutomatestHQ%2fchaos%2dhub",
+            "https://github.com//AutomatestHQ//chaos-hub",
+            "https://github.com:443/AutomatestHQ/chaos-hub",
+            "https://raw.githubusercontent.com:443/AutomatestHQ/chaos-hub/main/README.md",
+            "https://api.github.com:443/repos/AutomatestHQ/chaos-hub",
+        ):
+            with self.subTest(priv_url=priv_url), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                p = root / "profile" / "README.md"
+                p.write_text(p.read_text(encoding="utf-8") + f"\n{priv_url}\n", encoding="utf-8")
+                errs = cba.check_repo(root)
+                self.assertTrue(any("forbidden private repository URL AutomatestHQ/chaos-hub" in e for e in errs), (priv_url, errs))
+
+        # Benign chaos-hub-docs / lockup name must NOT false-positive.
+        self.assertFalse(cba._has_private_repo_url("https://github.com/AutomatestHQ/chaos-hub-docs"))
+        self.assertFalse(cba._has_private_repo_url("chaos-hub-lockup-light.svg"))
+
+        # Linear-time regression check on pathological repeated inputs.
+        t0 = time.monotonic()
+        cba._extract_image_targets("![" + "[a" * 2000)
+        cba._extract_image_targets('<img ' + 'a="1" ' * 2000)
+        cba._iter_github_asset_urls("https://github.com/AutomatestHQ/.github/" + "%2f" * 1000 + "a" * 1000)
+        cba._split_srcset("a," * 20000)
+        self.assertLess(time.monotonic() - t0, 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
