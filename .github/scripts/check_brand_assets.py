@@ -134,20 +134,16 @@ _ASSET_URL_RE = re.compile(
     rf"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?({_PATH_SEP_UNIT}+)raw\.githubusercontent\.com({_PATH_SEP_UNIT}[^\s\"'<>`)]*)",
     re.I,
 )
-_GH_BLOB_ASSET_RE = re.compile(
-    r"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?((?:[/\\]|%2[fF]|%5[cC]){2,})((?:[^\s\"'<>`)/\\]+@)?(?:www\.)?github\.com(?::\d+)?(?:[/\\]|%2[fF]|%5[cC])[^\s\"'<>`)]*)",
-    re.I,
-)
 _PRIVATE_REPO_URL_RE = re.compile(
-    r"(?:raw\.githubusercontent\.com/|api\.github\.com/repos/|(?:www\.)?github\.com[:/]+)AutomatestHQ/chaos-hub(?![a-zA-Z0-9_-])",
+    r"(?:raw\.githubusercontent\.com(?::\d+)?/|api\.github\.com(?::\d+)?/repos/|(?:www\.)?github\.com(?::\d+)?[:/]+)AutomatestHQ/chaos-hub(?![a-zA-Z0-9_-])",
     re.I,
 )
 _BADGE_HEX_ALT = "|".join(re.escape(hx) for hx in sorted(BANNED_BADGE_HEXES))
 _BADGE_HEX_PAT = re.compile(
-    rf"(?:-|(?:label|logo)?color[AB]?=\s*#?)({_BADGE_HEX_ALT})(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"'#)\s]|$)",
+    rf"(?:-|(?:label|logo)?color[AB]?=\s*#?\s*)({_BADGE_HEX_ALT})(?:[0-9a-f]{{2}})?(?:\.(?:svg|png|json)\b|[?&\"'#)\s]|$)",
     re.I,
 )
-_BADGE_FUNC_COLOR_RE = re.compile(r"(?:label|logo)?color[AB]?=\s*((?:rgba?|hsla?)\([^)]*\))", re.I)
+_BADGE_FUNC_COLOR_RE = re.compile(r"(?:[-=]\s*)((?:rgba?|hsla?)\([^)]*\))", re.I)
 _MD_REF_DEF_RE = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))", re.M)
 _LOCAL_ASSET_RE = re.compile(
     rf"(?:^|[\s(\"'=/\\`])(?:\.([/\\]))?(profile{_PATH_SEP_UNIT}[A-Za-z0-9._%/\\-]*)",
@@ -1554,7 +1550,7 @@ def _split_srcset(srcset: str) -> list[str]:
         if i >= n:
             break
         start = i
-        if srcset[i:].lower().startswith("data:"):
+        if srcset[i : i + 5].lower() == "data:":
             comma = srcset.find(",", i)
             if comma == -1:
                 urls.append(srcset[start:].strip().split()[0])
@@ -1595,10 +1591,12 @@ class _ImgTagParser(HTMLParser):
 
 
 def _extract_md_image_targets(text: str) -> list[str]:
-    ref_defs = {
-        m.group(1).strip().casefold(): (m.group(2) or m.group(3) or "").strip()
-        for m in _MD_REF_DEF_RE.finditer(text)
-    }
+    ref_defs: dict[str, str] = {}
+    for m in _MD_REF_DEF_RE.finditer(text):
+        key = m.group(1).strip().casefold()
+        val = (m.group(2) or m.group(3) or "").strip()
+        if val:
+            ref_defs.setdefault(key, val)
     targets: list[str] = []
     i = 0
     n = len(text)
@@ -1606,7 +1604,6 @@ def _extract_md_image_targets(text: str) -> list[str]:
         start = text.find("![", i)
         if start == -1:
             break
-        # Parse balanced alt text [...]
         depth = 1
         j = start + 2
         while j < n and depth > 0:
@@ -1620,7 +1617,8 @@ def _extract_md_image_targets(text: str) -> list[str]:
                 depth -= 1
             j += 1
         if depth != 0:
-            break
+            i = start + 2
+            continue
         alt_text = text[start + 2 : j - 1]
         if j < n and text[j] == "(":
             k = j + 1
@@ -1657,10 +1655,13 @@ def _extract_md_image_targets(text: str) -> list[str]:
             end_ref = text.find("]", j + 1)
             if end_ref != -1:
                 ref_key = (text[j + 1 : end_ref].strip() or alt_text.strip()).casefold()
-                if ref_key in ref_defs and ref_defs[ref_key]:
+                if ref_key in ref_defs:
                     targets.append(ref_defs[ref_key])
                 i = end_ref + 1
                 continue
+        alt_key = alt_text.strip().casefold()
+        if alt_key in ref_defs:
+            targets.append(ref_defs[alt_key])
         i = j
     return targets
 
@@ -1703,18 +1704,69 @@ def _has_private_repo_url(dtext: str) -> bool:
     return False
 
 
-def _check_github_asset_url(doc_rel: str, scheme: str | None, auth_sep: str, raw_tail: str, dtext: str, start: int, assets: Path, assets_base: Path) -> list[str]:
+_URL_STOP_CHARS = frozenset(" \t\r\n\"'<>`)")
+
+
+def _iter_github_asset_urls(dtext: str) -> list[tuple[int, int, str | None, str, str]]:
+    """O(N) non-regex scanner yielding (start, end, scheme, auth_sep, raw_tail) for github.com URLs."""
+    out: list[tuple[int, int, str | None, str, str]] = []
+    low = dtext.lower()
+    pos = 0
+    n = len(dtext)
+    while pos < n:
+        hit = low.find("github.com", pos)
+        if hit == -1:
+            break
+        end = hit + len("github.com")
+        if end < n and dtext[end] not in _URL_STOP_CHARS and dtext[end] not in ":/\\%":
+            pos = end
+            continue
+        tok_start = hit
+        while tok_start > 0 and dtext[tok_start - 1] not in _URL_STOP_CHARS:
+            tok_start -= 1
+        tok_end = end
+        while tok_end < n and dtext[tok_end] not in _URL_STOP_CHARS:
+            tok_end += 1
+        tok = dtext[tok_start:tok_end]
+        dec_tok = _decode_url_fully(tok)
+        m_pre = re.match(r"^(?:(https?):)?([/\\]{2,})(.*)$", dec_tok, re.I)
+        if m_pre is not None:
+            scheme, norm_sep, norm_rest = m_pre.group(1), m_pre.group(2), m_pre.group(3)
+            raw_sep = "//" if tok[len(scheme) + 1 : len(scheme) + 3] == "//" else norm_sep if scheme else (tok[:2] if tok[:2] == "//" else norm_sep)
+            # Extract original raw tail starting at authority (preserving backslashes/% for bad-sep detection).
+            idx_raw = tok.lower().find("github.com")
+            auth_start = idx_raw
+            while auth_start > 0 and tok[auth_start - 1] not in "/\\":
+                auth_start -= 1
+            if scheme is not None and tok_start + len(scheme) + 1 < tok_end:
+                after_scheme = tok[len(scheme) + 1 :]
+                if after_scheme.lower().startswith(("%2f%2f", "%5c%5c")):
+                    raw_sep = after_scheme[:6]
+            elif tok.lower().startswith(("%2f%2f", "%5c%5c")):
+                raw_sep = tok[:6]
+            raw_tail = tok[auth_start:] if auth_start >= 0 else norm_rest
+            out.append((tok_start, tok_end, scheme, raw_sep, raw_tail))
+        pos = tok_end
+    return out
+
+
+def _check_github_asset_url(doc_rel: str, scheme: str | None, auth_sep: str, raw_tail: str, dtext: str, start: int, assets: Path, assets_base: Path) -> tuple[bool, list[str]]:
     decoded_tail = _decode_url_fully(raw_tail)
     norm_tail = re.sub(r"/+", "/", decoded_tail.replace("\\", "/"))
-    m_repo = re.match(r"^(?:([^/]+)@)?(?:www\.)?github\.com(:\d+)?/AutomatestHQ/\.github/(raw|blob)/([^/?#]+)(/[^?#]*)?([?#].*)?$", norm_tail, re.I)
+    m_repo = re.match(r"^(?:(.*)@)?(?:www\.)?github\.com(:\d+)?/AutomatestHQ/\.github/(raw|blob)/([^?#]+)(?:([?#].*))?$", norm_tail, re.I)
     if m_repo is None:
-        return []
-    userinfo, port, mode, ref, rest, qfrag = m_repo.groups()
-    rest = rest or ""
+        return False, []
+    userinfo, port, mode, after_mode, qfrag = m_repo.groups()
     qfrag = qfrag or ""
-    if not rest.lower().startswith("/profile/assets/"):
-        return []
-    raw_fname = rest[len("/profile/assets/"):]
+    segs_low = [s.lower() for s in after_mode.split("/")]
+    if "profile" not in segs_low:
+        return False, []
+    p_idx = segs_low.index("profile")
+    if "assets" not in segs_low[p_idx + 1 :]:
+        return False, []
+    a_idx = segs_low.index("assets", p_idx + 1)
+    ref = "/".join(after_mode.split("/")[:p_idx])
+    raw_fname = "/".join(after_mode.split("/")[a_idx + 1 :])
     errs: list[str] = []
     if (
         (scheme or "").lower() != "https"
@@ -1731,14 +1783,14 @@ def _check_github_asset_url(doc_rel: str, scheme: str | None, auth_sep: str, raw
         raw_vals = [v.lower() for v in query.get("raw", [])]
         if not any(v in ("true", "1") for v in raw_vals):
             errs.append(f"{doc_rel}: github.com /blob/ image URL missing ?raw=true for {raw_fname or raw_tail}")
-    had_bad = "\\" in raw_tail or "//" in raw_tail or "%" in raw_tail
+    had_bad = "\\" in raw_tail or "//" in raw_tail or "%" in raw_tail or a_idx != p_idx + 1
     if not raw_fname:
         if had_bad:
             errs.append(f"{doc_rel}: non-canonical asset reference {raw_tail}")
         errs.append(f"{doc_rel}: broken asset reference {raw_tail}")
     else:
         errs.extend(_check_asset_ref_path(doc_rel, raw_fname, assets, assets_base, is_local=False, bad_prefix_sep=had_bad))
-    return errs
+    return True, errs
 
 
 def check_repo(root: Path) -> list[str]:
@@ -1883,11 +1935,9 @@ def check_repo(root: Path) -> list[str]:
             errors.append(f"{doc_rel}: forbidden private repository URL AutomatestHQ/chaos-hub")
         errors.extend(_check_doc_relative_images(doc_rel, doc.parent, dtext, root))
         masked = list(dtext)
-        for m in _GH_BLOB_ASSET_RE.finditer(dtext):
-            scheme, auth_sep, raw_tail = m.groups()
-            gh_errs = _check_github_asset_url(doc_rel, scheme, auth_sep, raw_tail, dtext, m.start(), assets, assets_base)
-            if gh_errs or re.match(r"^(?:[^/\\]+@)?(?:www\.)?github\.com(?::\d+)?[/\\]+AutomatestHQ[/\\]+\.github[/\\]+(?:raw|blob)[/\\]+", _decode_url_fully(raw_tail), re.I):
-                s, e = m.span()
+        for s, e, scheme, auth_sep, raw_tail in _iter_github_asset_urls(dtext):
+            matched_gh, gh_errs = _check_github_asset_url(doc_rel, scheme, auth_sep, raw_tail, dtext, s, assets, assets_base)
+            if matched_gh:
                 masked[s:e] = [" "] * (e - s)
                 errors.extend(gh_errs)
         for m in _ASSET_URL_RE.finditer(dtext):

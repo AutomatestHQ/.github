@@ -1287,6 +1287,11 @@ jobs:
                 + '<img src="https://github.com/AutomatestHQ/.github/blob/dev/profile/assets/hero-light.png">\n'
                 + '<img src="https://github.com/AutomatestHQ/.github/blob/main/profile/assets/hero-light.png">\n'
                 + '<img src="https://github.com/AutomatestHQ/.github\\blob\\main\\profile\\assets\\hero-light.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/.github/raw/refs/heads/dev/profile/assets/hero-light.png">\n'
+                + '<img src="https://github.com/AutomatestHQ/.github/raw/main/foo/../profile/assets/missing-dot.png">\n'
+                + '<img src="https://evil%2f@github.com/AutomatestHQ/.github/raw/main/profile/assets/hero-light.png">\n'
+                + 'foo ![unclosed\n![after-unclosed](assets/missing-after-unclosed.png)\n'
+                + '![shortcut]\n[shortcut]: assets/missing-shortcut.png\n'
                 + '<img src="https://img.shields.io/badge/a-b-005596?logoColor=06080D">\n'
                 + '<img src="https://img.shields.io/badge/a-b?color=%23%30%36%30%38%30%44">\n'
                 + '<img src="https://img.shields.io/badge/a-b?color=&#x23;474747">\n'
@@ -1315,6 +1320,10 @@ jobs:
                 "raw asset URL must use https:// for hero-light.png",
                 "non-main ref 'dev' for hero-light.png",
                 "blob/ image URL missing ?raw=true for hero-light.png",
+                "non-main ref 'refs/heads/dev' for hero-light.png",
+                "broken asset reference missing-dot.png",
+                "broken relative image link assets/missing-after-unclosed.png",
+                "broken relative image link assets/missing-shortcut.png",
                 "disallowed hex #06080D",
                 "disallowed hex #474747",
                 "disallowed hex #0A6FBF",
@@ -1333,6 +1342,9 @@ jobs:
             "https://api.github.com/repos/AutomatestHQ/chaos-hub",
             "https://github.com/AutomatestHQ%2fchaos%2dhub",
             "https://github.com//AutomatestHQ//chaos-hub",
+            "https://github.com:443/AutomatestHQ/chaos-hub",
+            "https://raw.githubusercontent.com:443/AutomatestHQ/chaos-hub/main/README.md",
+            "https://api.github.com:443/repos/AutomatestHQ/chaos-hub",
         ):
             with self.subTest(priv_url=priv_url), tempfile.TemporaryDirectory() as tmp:
                 root = _copy_repo(Path(tmp))
@@ -1349,7 +1361,8 @@ jobs:
         t0 = time.monotonic()
         cba._extract_image_targets("![" + "[a" * 2000)
         cba._extract_image_targets('<img ' + 'a="1" ' * 2000)
-        cba._GH_BLOB_ASSET_RE.search("https://github.com/AutomatestHQ/.github/" + "/" * 2000)
+        cba._iter_github_asset_urls("https://github.com/AutomatestHQ/.github/" + "%2f" * 1000 + "a" * 1000)
+        cba._split_srcset("a," * 20000)
         self.assertLess(time.monotonic() - t0, 0.5)
 
 
