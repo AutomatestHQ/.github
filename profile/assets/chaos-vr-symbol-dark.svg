@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Chaos VR Green Lantern Voxel Emerald emblem (dark)" data-geometry="caliber-v1" data-product="chaos-vr" data-adaptive-layer="72dp" data-adaptive-transform="translate(18,18) scale(0.0703125)">
+  <path d="M240 208L784 208L848 272L848 320L736 320L704 288L320 288L288 320L176 320L176 272Z" fill="#CBD5E1"/>
+  <path d="M240 816L784 816L848 752L848 704L736 704L704 736L320 736L288 704L176 704L176 752Z" fill="#64748B"/>
+  <path d="M344 344L680 344L768 432L768 592L680 680L344 680L256 592L256 432Z M376 416L648 416L696 464L696 560L648 608L376 608L328 560L328 464Z" fill="#3C8527" fill-rule="evenodd"/>
+  <path d="M432 464L592 464L616 488L616 536L592 560L432 560L408 536L408 488Z" fill="#3C8527"/>
+  <path d="M448 480L576 480L592 496L592 528L576 544L448 544L432 528L432 496Z" fill="#4ADE32"/>
+</svg>

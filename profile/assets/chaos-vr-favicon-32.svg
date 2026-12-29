@@ -1,0 +1,9 @@
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Chaos VR favicon (32x32)" data-geometry="caliber-v1" data-product="chaos-vr" data-adaptive-layer="72dp" data-adaptive-transform="translate(18,18) scale(2.25)">
+  <rect x="1" y="1" width="30" height="30" rx="7.5" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+  <path d="M7.5 6.5L24.5 6.5L26.5 8.5L26.5 10L23 10L22 9L10 9L9 10L5.5 10L5.5 8.5Z" fill="#526378"/>
+  <path d="M7.5 25.5L24.5 25.5L26.5 23.5L26.5 22L23 22L22 23L10 23L9 22L5.5 22L5.5 23.5Z" fill="#00335C"/>
+  <path d="M10.75 10.75L21.25 10.75L24 13.5L24 18.5L21.25 21.25L10.75 21.25L8 18.5L8 13.5Z M11.75 13L20.25 13L21.75 14.5L21.75 17.5L20.25 19L11.75 19L10.25 17.5L10.25 14.5Z" fill="#3C8527" fill-rule="evenodd"/>
+  <path d="M13.5 14.5L18.5 14.5L19.25 15.25L19.25 16.75L18.5 17.5L13.5 17.5L12.75 16.75L12.75 15.25Z" fill="#3C8527"/>
+  <path d="M14 15L18 15L18.5 15.5L18.5 16.5L18 17L14 17L13.5 16.5L13.5 15.5Z" fill="#4ADE32"/>
+</svg>
