@@ -4,14 +4,23 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: brand-assets-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify-brand-assets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, node24
         with:
@@ -24,6 +33,25 @@ jobs:
         run: python3 .github/scripts/check_brand_assets.py
       - name: Verify rulesets, action-SHA pins & community health defaults
         run: python3 .github/scripts/check_governance.py
+      - name: Verify cross-org catalog & privacy firewall parity
+        run: python3 .github/scripts/check_catalog_parity.py
       - name: Run brand-asset validator unit tests
         if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python3 -m unittest discover -s .github/scripts -v
+
+  live-cdn-health:
+    name: Live CDN & Profile Link Health
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, node24
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0, node24
+        with:
+          python-version: "3.12"
+      - name: Verify live CDN HTTP-200, MIME & profile link health
+        run: python3 .github/scripts/check_live_cdn_health.py --verify-sha256

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
+DOCKER_PINNED_RE = re.compile(r"^docker://[^\s@]+@sha256:[0-9a-f]{64}$", re.IGNORECASE)
 DEPRECATED_NODE_COMMENT_RE = re.compile(r"\bnode(?:\.js)?\s*(?:12|16|20)\b", re.IGNORECASE)
 FLOW_USES_RE = re.compile(r"(?:^|[{,\s])['\"]?uses['\"]?\s*:\s*(['\"]?)([^'\"}\],\s]+)\1")
 
@@ -22,7 +24,28 @@ APPROVED_NODE24_CORE_ACTIONS: dict[str, frozenset[str]] = {
     "actions/setup-python": frozenset({
         "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",  # v7.1.0, node24
     }),
+    "github/codeql-action/init": frozenset({
+        "536ab0cf61cdc964bbc218ac93b5274e7c297b2c",  # v4.39.7, node24
+    }),
+    "github/codeql-action/analyze": frozenset({
+        "536ab0cf61cdc964bbc218ac93b5274e7c297b2c",  # v4.39.7, node24
+    }),
+    "github/codeql-action/upload-sarif": frozenset({
+        "536ab0cf61cdc964bbc218ac93b5274e7c297b2c",  # v4.39.7, node24
+    }),
+    "zizmorcore/zizmor-action": frozenset({
+        "1e39f8d373aa54ec2f761ee0c382a90848d21b38",  # v0.10.0, composite+node24
+    }),
 }
+
+ALLOWED_JOB_WRITE_SCOPES = frozenset({"security-events"})
+_GHA_EXPR_RE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+_UNTRUSTED_EXPR_INNER_RE = re.compile(
+    r"(?:\bgithub\.event\b|\bgithub\.(?:head_ref|base_ref|ref_name)\b|\bgithub\s*\[\s*['\"](?:event|head_ref|base_ref|ref_name)['\"]\s*\]|\binputs\b)",
+    re.IGNORECASE,
+)
+DANGEROUS_TRIGGER_RE = re.compile(r"\bpull_request_target\b")
+ALLOWED_DEPENDABOT_INTERVALS = frozenset({"daily", "weekly", "monthly"})
 
 DEPRECATED_ACTION_SHAS: dict[str, str] = {
     "actions/checkout@11d5960a326750d5838078e36cf38b85af677262": "actions/checkout v4 (Node 20)",
@@ -77,7 +100,7 @@ _JOINED_CHAOS_PRODUCT_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:Chaos(?:Control|Terminal|VR|Hub|Engine|Cut)|ShaftEngine)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
-_BLOCK_SCALAR_HEADER_RE = re.compile(r"^([|>])([+-]?)([1-9]?)$")
+_BLOCK_SCALAR_HEADER_RE = re.compile(r"^([|>])(?:([+-])([1-9]?)|([1-9])([+-]?))?$")
 _YAML11_BOOL_TRAP = frozenset({"yes", "no", "on", "off", "y", "n"})
 _ISSUE_FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _ISSUE_FORM_TOP_KEYS = frozenset({"name", "description", "title", "labels", "assignees", "projects", "type", "body"})
@@ -93,9 +116,14 @@ _ISSUE_CONFIG_KEYS = frozenset({"blank_issues_enabled", "contact_links"})
 _CONTACT_LINK_KEYS = frozenset({"name", "url", "about"})
 
 FORBIDDEN_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("local home path", re.compile(r"(?:^|[\s'\"(])(?:/home/[A-Za-z0-9_.-]+|/Users/[A-Za-z0-9_.-]+)(?:/|\b)")),
+    ("local home path", re.compile(r"(?:^|[\s'\"(=>])(?:/home/[A-Za-z0-9_.-]+|/Users/[A-Za-z0-9_.-]+)(?:/|\b)")),
     ("Windows user path", re.compile(r"[A-Za-z]:\\Users\\[A-Za-z0-9_.-]+")),
     ("private holdout marker", re.compile(r"\b(?:ChaosGauge-private|gauge-holdouts|opaque_receipt\.json)\b")),
+    ("client hrsd-* identifier", re.compile(r"(?<![a-z0-9])hrsd(?:[-_a-z0-9]*)", re.IGNORECASE)),
+    ("private automatest-brain repo URL", re.compile(r"(?:github\.com|raw\.githubusercontent\.com|api\.github\.com)(?::\d+)?[^\s\"'<>)]*automatest-brain\b", re.IGNORECASE)),
+    ("private omg-brain repo URL", re.compile(r"(?:github\.com|raw\.githubusercontent\.com|api\.github\.com)(?::\d+)?[^\s\"'<>)]*omg-brain\b", re.IGNORECASE)),
+    ("private course repo URL", re.compile(r"(?:github\.com|raw\.githubusercontent\.com|api\.github\.com)(?::\d+)?[^\s\"'<>)]*automatest-selenium-webdriver-course\b", re.IGNORECASE)),
+    ("private chaos-hub repo URL", re.compile(r"(?:raw\.githubusercontent\.com(?::\d+)?/+|api\.github\.com(?::\d+)?/+repos/+|(?:www\.)?github\.com(?::\d+)?[:/]+)AutomatestHQ/+chaos-hub(?![a-zA-Z0-9_-])", re.IGNORECASE)),
 )
 
 
@@ -153,26 +181,317 @@ def _split_yaml_comment(line: str) -> tuple[str, str]:
     return line.rstrip(), ""
 
 
+def _decode_yaml_quoted_scalar(raw: str) -> str:
+    """Decode YAML single-quoted ('') or double-quoted (\\uXXXX, \\xXX, \\UXXXXXXXX, etc.) scalar."""
+    s = raw.strip()
+    if len(s) < 2 or s[0] != s[-1] or s[0] not in ("'", '"'):
+        return s
+    if s[0] == "'":
+        return s[1:-1].replace("''", "'")
+    inner = s[1:-1]
+    out: list[str] = []
+    esc_simple = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "0": "\0", " ": " "}
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = inner[i + 1]
+            if nxt in esc_simple:
+                out.append(esc_simple[nxt])
+                i += 2
+            elif nxt == "x" and i + 4 <= n:
+                try:
+                    out.append(chr(int(inner[i + 2 : i + 4], 16)))
+                    i += 4
+                except ValueError:
+                    out.append(ch)
+                    i += 1
+            elif nxt == "u" and i + 6 <= n:
+                try:
+                    out.append(chr(int(inner[i + 2 : i + 6], 16)))
+                    i += 6
+                except ValueError:
+                    out.append(ch)
+                    i += 1
+            elif nxt == "U" and i + 10 <= n:
+                try:
+                    out.append(chr(int(inner[i + 2 : i + 10], 16)))
+                    i += 10
+                except ValueError:
+                    out.append(ch)
+                    i += 1
+            else:
+                out.append(nxt)
+                i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _decode_inline_yaml_escapes(text: str) -> str:
+    """Decode any double-quoted YAML escape sequences inside a line (for trigger/flow scanning)."""
+    def _repl(m: re.Match[str]) -> str:
+        return '"' + _decode_yaml_quoted_scalar(m.group(0)) + '"'
+    return re.sub(r'"(?:\\.|[^"\\])*"', _repl, text)
+
+
+def _has_untrusted_run_expr(text: str) -> bool:
+    decoded = _decode_inline_yaml_escapes(text)
+    for candidate in (text, decoded):
+        for m in _GHA_EXPR_RE.finditer(candidate):
+            if _UNTRUSTED_EXPR_INNER_RE.search(m.group(1)):
+                return True
+    return False
+
+
+def _has_dangerous_trigger(text: str) -> bool:
+    return bool(DANGEROUS_TRIGGER_RE.search(text) or DANGEROUS_TRIGGER_RE.search(_decode_inline_yaml_escapes(text)))
+
+
 def _is_block_scalar_header(stripped: str) -> bool:
-    if ":" not in stripped:
+    kv = _split_workflow_kv(stripped)
+    if kv is None:
         return False
-    _, rhs = stripped.split(":", 1)
-    rhs = rhs.strip()
-    return bool(re.match(r"^[|>][+-]?\d*$", rhs))
+    return bool(_BLOCK_SCALAR_HEADER_RE.match(kv[1].strip()))
+
+
+def _split_workflow_kv(text: str) -> tuple[str, str] | None:
+    """Split a YAML mapping line `key: value`, decoding single/double-quoted keys (incl. \\uXXXX)."""
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                in_sq = False
+        elif in_dq:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+        else:
+            if ch == "'":
+                in_sq = True
+            elif ch == '"':
+                in_dq = True
+            elif ch == ":" and (i + 1 == n or text[i + 1].isspace()):
+                raw_key = text[:i].strip()
+                if not raw_key:
+                    return None
+                key = _decode_yaml_quoted_scalar(raw_key)
+                return key, text[i + 1 :].strip()
+        i += 1
+    return None
+
+
+def _parse_flow_map_top_kv(flow_obj: str) -> dict[str, str]:
+    """Parse top-level `key: value` entries of a YAML flow mapping `{...}` respecting quotes and nesting."""
+    s = flow_obj.strip()
+    if not (s.startswith("{") and s.endswith("}")):
+        return {}
+    inner = s[1:-1]
+    entries: list[str] = []
+    cur: list[str] = []
+    in_sq = False
+    in_dq = False
+    depth = 0
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if in_sq:
+            cur.append(ch)
+            if ch == "'":
+                if i + 1 < n and inner[i + 1] == "'":
+                    cur.append("'")
+                    i += 2
+                    continue
+                in_sq = False
+        elif in_dq:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < n:
+                cur.append(inner[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+        else:
+            if ch == "'":
+                in_sq = True
+                cur.append(ch)
+            elif ch == '"':
+                in_dq = True
+                cur.append(ch)
+            elif ch in ("{", "["):
+                depth += 1
+                cur.append(ch)
+            elif ch in ("}", "]"):
+                depth = max(0, depth - 1)
+                cur.append(ch)
+            elif ch == "," and depth == 0:
+                entries.append("".join(cur).strip())
+                cur = []
+            else:
+                cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        entries.append(tail)
+
+    out: dict[str, str] = {}
+    for entry in entries:
+        kv = _split_workflow_kv(entry)
+        if kv is not None:
+            out[kv[0]] = kv[1]
+    return out
+
+
+def _flow_with_has_persist_credentials_false(with_flow: str) -> bool:
+    """Structurally verify `persist-credentials: false` is a direct key inside a `with: {...}` flow map."""
+    wmap = _parse_flow_map_top_kv(with_flow)
+    raw = wmap.get("persist-credentials")
+    if raw is None:
+        return False
+    return _decode_yaml_quoted_scalar(raw).strip().lower() == "false"
+
+
+def _flow_bracket_delta(text: str) -> int:
+    """Count net open/close brackets [] and braces {} outside single/double quotes."""
+    in_sq = False
+    in_dq = False
+    delta = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                in_sq = False
+        elif in_dq:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+        else:
+            if ch == "'":
+                in_sq = True
+            elif ch == '"':
+                in_dq = True
+            elif ch in ("[", "{"):
+                delta += 1
+            elif ch in ("]", "}"):
+                delta -= 1
+        i += 1
+    return delta
+
+
+def _extract_flow_objects(text: str) -> list[str]:
+    """Extract top-level `{...}` flow mapping objects from a flow step list."""
+    objs: list[str] = []
+    in_sq = False
+    in_dq = False
+    depth = 0
+    start: int | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                in_sq = False
+        elif in_dq:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+        else:
+            if ch == "'":
+                in_sq = True
+            elif ch == '"':
+                in_dq = True
+            elif ch == "{":
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0 and start is not None:
+                    objs.append(text[start : i + 1])
+                    start = None
+        i += 1
+    return objs
+
+
+def _validate_flow_step_chunk(chunk: str, comment: str, label: str, lineno: int, errors: list[str]) -> None:
+    """Audit each flow step `{...}` structurally & independently (no cross-step or string-value bleed)."""
+    step_objs = _extract_flow_objects(chunk)
+    if not step_objs:
+        decoded = _decode_inline_yaml_escapes(chunk)
+        for fm in FLOW_USES_RE.finditer(decoded):
+            act = _validate_action_ref(fm.group(2), comment, label, lineno, errors)
+            if act == "actions/checkout":
+                errors.append(f"{label}:{lineno}: actions/checkout must set `persist-credentials: false`")
+        if _has_untrusted_run_expr(chunk):
+            errors.append(
+                f"{label}:{lineno}: untrusted GitHub expression interpolation in flow `run:` step (use env: instead)"
+            )
+        return
+    for obj in step_objs:
+        smap = _parse_flow_map_top_kv(obj)
+        if "uses" in smap:
+            action_ref = _decode_yaml_quoted_scalar(smap["uses"])
+            act = _validate_action_ref(action_ref, comment, label, lineno, errors)
+            if act == "actions/checkout":
+                with_val = smap.get("with", "")
+                if not (with_val.startswith("{") and _flow_with_has_persist_credentials_false(with_val)):
+                    errors.append(
+                        f"{label}:{lineno}: actions/checkout must set `persist-credentials: false`"
+                    )
+        if "run" in smap and _has_untrusted_run_expr(smap["run"]):
+            errors.append(
+                f"{label}:{lineno}: untrusted GitHub expression interpolation in flow `run:` step (use env: instead)"
+            )
+        # Recursively check nested flow steps (e.g. flow-style job mapping containing `steps: [...]`).
+        if "steps" in smap:
+            _validate_flow_step_chunk(smap["steps"], comment, label, lineno, errors)
 
 
 def _validate_action_ref(action_ref: str, comment: str, label: str, lineno: int, errors: list[str]) -> str | None:
-    if action_ref.startswith("./") or action_ref.startswith("docker://"):
+    if action_ref.startswith("./"):
+        return None
+    if action_ref.lower().startswith("docker://"):
+        if not DOCKER_PINNED_RE.match(action_ref):
+            errors.append(
+                f"{label}:{lineno}: unpinned docker action '{action_ref}' (must pin to @sha256:<64-char hex digest>)"
+            )
         return None
     if not PINNED_ACTION_RE.match(action_ref):
         errors.append(
             f"{label}:{lineno}: unpinned action '{action_ref}' (must pin to 40-char lowercase commit SHA)"
         )
         return None
-    action_name, sha = action_ref.split("@", 1)
-    if action_ref in DEPRECATED_ACTION_SHAS:
+    raw_name, sha = action_ref.split("@", 1)
+    action_name = raw_name.lower()
+    canonical_ref = f"{action_name}@{sha}"
+    if canonical_ref in DEPRECATED_ACTION_SHAS:
         errors.append(
-            f"{label}:{lineno}: deprecated Node 20 action pin '{action_ref}' ({DEPRECATED_ACTION_SHAS[action_ref]})"
+            f"{label}:{lineno}: deprecated Node 20 action pin '{action_ref}' ({DEPRECATED_ACTION_SHAS[canonical_ref]})"
         )
     elif action_name in APPROVED_NODE24_CORE_ACTIONS and sha not in APPROVED_NODE24_CORE_ACTIONS[action_name]:
         errors.append(
@@ -185,10 +504,45 @@ def _validate_action_ref(action_ref: str, comment: str, label: str, lineno: int,
     return action_name
 
 
+def _no_dup_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        out[k] = v
+    return out
+
+
 def _scan_leaks(text: str, label: str, errors: list[str]) -> None:
-    for leak_name, pat in FORBIDDEN_LEAK_PATTERNS:
-        if pat.search(text):
-            errors.append(f"{label}: contains forbidden {leak_name}")
+    variants = [text]
+    cur = text
+    for _ in range(4):
+        nxt = urllib.parse.unquote(html.unescape(cur))
+        if nxt == cur:
+            break
+        variants.append(nxt)
+        cur = nxt
+    seen: set[str] = set()
+    for variant in variants:
+        for leak_name, pat in FORBIDDEN_LEAK_PATTERNS:
+            if pat.search(variant):
+                msg = f"{label}: contains forbidden {leak_name}"
+                if msg not in seen:
+                    seen.add(msg)
+                    errors.append(msg)
+
+
+def _scan_decoded_json_leaks(node: Any, label: str, errors: list[str]) -> None:
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str):
+                _scan_leaks(k, label, errors)
+            _scan_decoded_json_leaks(v, label, errors)
+    elif isinstance(node, list):
+        for item in node:
+            _scan_decoded_json_leaks(item, label, errors)
+    elif isinstance(node, str):
+        _scan_leaks(node, label, errors)
 
 
 def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
@@ -201,6 +555,8 @@ def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
     has_top_permissions = False
     permissions_valid = False
     in_top_permissions = False
+    in_on_block = False
+    on_flow_depth = 0
 
     in_jobs = False
     current_job_id: str | None = None
@@ -209,6 +565,9 @@ def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
     current_job_child_indent: int | None = None
     current_job_has_timeout = False
     current_job_has_steps = False
+    current_job_uses_reusable = False
+    in_job_permissions = False
+    job_permissions_indent = -1
 
     in_steps = False
     steps_key_indent = -1
@@ -218,11 +577,26 @@ def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
     step_in_with = False
     step_with_indent = -1
     step_persist_credentials_false = False
+    flow_steps_depth = 0
+    flow_steps_buf: list[tuple[int, str, str]] = []
 
     block_scalar_parent_indent: int | None = None
+    block_scalar_is_run = False
+    multiline_run_indent: int | None = None
+
+    def _flush_flow_steps() -> None:
+        nonlocal flow_steps_depth, flow_steps_buf
+        if flow_steps_buf:
+            combined = " ".join(part for _, part, _ in flow_steps_buf)
+            first_line = flow_steps_buf[0][0]
+            first_comment = " ".join(c for _, _, c in flow_steps_buf if c)
+            _validate_flow_step_chunk(combined, first_comment, label, first_line, errors)
+        flow_steps_depth = 0
+        flow_steps_buf = []
 
     def _finalize_step() -> None:
-        nonlocal step_uses_action, step_uses_line, step_in_with, step_with_indent, step_persist_credentials_false
+        nonlocal step_uses_action, step_uses_line, step_in_with, step_with_indent
+        nonlocal step_persist_credentials_false, multiline_run_indent
         if step_uses_action == "actions/checkout" and not step_persist_credentials_false:
             errors.append(
                 f"{label}:{step_uses_line}: actions/checkout must set `persist-credentials: false`"
@@ -232,23 +606,30 @@ def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
         step_in_with = False
         step_with_indent = -1
         step_persist_credentials_false = False
+        multiline_run_indent = None
 
     def _finalize_job() -> None:
         nonlocal current_job_id, current_job_display_name, current_job_child_indent
-        nonlocal current_job_has_timeout, current_job_has_steps, in_steps, steps_key_indent, step_item_indent
+        nonlocal current_job_has_timeout, current_job_has_steps, current_job_uses_reusable
+        nonlocal in_job_permissions, job_permissions_indent, in_steps, steps_key_indent, step_item_indent
+        _flush_flow_steps()
         _finalize_step()
         if current_job_id is not None:
             # GitHub reports job `name:` when set, otherwise `job_id`.
             job_contexts.add(current_job_display_name or current_job_id)
-            if not current_job_has_timeout:
-                errors.append(f"{label}: job '{current_job_id}' missing positive integer `timeout-minutes`")
-            if not current_job_has_steps:
-                errors.append(f"{label}: job '{current_job_id}' has no steps")
+            if not current_job_uses_reusable:
+                if not current_job_has_timeout:
+                    errors.append(f"{label}: job '{current_job_id}' missing positive integer `timeout-minutes`")
+                if not current_job_has_steps:
+                    errors.append(f"{label}: job '{current_job_id}' has no steps")
         current_job_id = None
         current_job_display_name = None
         current_job_child_indent = None
         current_job_has_timeout = False
         current_job_has_steps = False
+        current_job_uses_reusable = False
+        in_job_permissions = False
+        job_permissions_indent = -1
         in_steps = False
         steps_key_indent = -1
         step_item_indent = None
@@ -263,59 +644,118 @@ def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
 
         if block_scalar_parent_indent is not None:
             if not stripped_raw or indent_raw > block_scalar_parent_indent:
+                if block_scalar_is_run and _has_untrusted_run_expr(raw_line):
+                    errors.append(
+                        f"{label}:{lineno}: untrusted GitHub expression interpolation in `run:` block (use env: instead)"
+                    )
                 continue
             block_scalar_parent_indent = None
+            block_scalar_is_run = False
+
+        if multiline_run_indent is not None:
+            if not stripped_raw or indent_raw > multiline_run_indent:
+                if _has_untrusted_run_expr(raw_line):
+                    errors.append(
+                        f"{label}:{lineno}: untrusted GitHub expression interpolation in multiline `run:` command (use env: instead)"
+                    )
+                continue
+            multiline_run_indent = None
 
         code, comment = _split_yaml_comment(raw_line)
         stripped = code.strip()
         if not stripped:
             continue
         indent = len(code) - len(code.lstrip(" "))
+        is_seq_line = stripped == "-" or stripped.startswith("- ")
+
+        if on_flow_depth > 0:
+            if _has_dangerous_trigger(stripped):
+                errors.append(f"{label}:{lineno}: dangerous workflow trigger 'pull_request_target' is forbidden")
+            on_flow_depth = max(0, on_flow_depth + _flow_bracket_delta(stripped))
+            continue
+
+        if flow_steps_depth > 0:
+            flow_steps_buf.append((lineno, stripped, comment))
+            flow_steps_depth += _flow_bracket_delta(stripped)
+            if flow_steps_depth <= 0:
+                _flush_flow_steps()
+            continue
 
         if in_top_permissions and indent == 0:
             in_top_permissions = False
+        if in_on_block and indent == 0 and not is_seq_line:
+            in_on_block = False
+
+        if in_on_block and (indent > 0 or is_seq_line):
+            if _has_dangerous_trigger(stripped):
+                errors.append(f"{label}:{lineno}: dangerous workflow trigger 'pull_request_target' is forbidden")
+            continue
 
         if in_top_permissions and indent > 0:
-            m_perm = re.match(r"^[A-Za-z0-9_-]+:\s*(read|none|write)\s*$", stripped)
-            if not m_perm:
+            p_kv = _split_workflow_kv(stripped)
+            if p_kv is None or not re.match(r"^[A-Za-z0-9_-]+$", p_kv[0]) or p_kv[1] not in ("read", "none", "write"):
                 errors.append(f"{label}:{lineno}: invalid top-level permission scope '{stripped}'")
-            elif m_perm.group(1) == "write":
+            elif p_kv[1] == "write":
                 errors.append(f"{label}:{lineno}: top-level permission must be least-privilege (no 'write': '{stripped}')")
             else:
                 permissions_valid = True
             continue
 
         if indent == 0:
-            if stripped.startswith("permissions:"):
-                has_top_permissions = True
-                rhs = stripped.split(":", 1)[1].strip()
-                if not rhs:
-                    in_top_permissions = True
-                elif rhs == "read-all" or rhs == "{}":
-                    permissions_valid = True
-                elif rhs == "write-all":
-                    errors.append(f"{label}:{lineno}: forbidden `permissions: write-all`")
-                else:
-                    errors.append(f"{label}:{lineno}: unsupported top-level permissions value '{rhs}'")
-                continue
-            if stripped == "jobs:":
-                in_jobs = True
-                continue
-            elif in_jobs:
-                _finalize_job()
-                in_jobs = False
+            top_kv = _split_workflow_kv(stripped)
+            if top_kv is not None:
+                tkey, trhs = top_kv
+                if tkey == "on":
+                    if _has_dangerous_trigger(trhs):
+                        errors.append(f"{label}:{lineno}: dangerous workflow trigger 'pull_request_target' is forbidden")
+                    if not trhs:
+                        in_on_block = True
+                    else:
+                        d = _flow_bracket_delta(trhs)
+                        if d > 0:
+                            on_flow_depth = d
+                    continue
+                if tkey == "permissions":
+                    has_top_permissions = True
+                    trhs_dec = _decode_yaml_quoted_scalar(trhs)
+                    if not trhs:
+                        in_top_permissions = True
+                    elif trhs_dec in ("read-all", "{}"):
+                        permissions_valid = True
+                    elif trhs_dec == "write-all":
+                        errors.append(f"{label}:{lineno}: forbidden `permissions: write-all`")
+                    else:
+                        errors.append(f"{label}:{lineno}: unsupported top-level permissions value '{trhs}'")
+                    continue
+                if tkey == "jobs" and not trhs:
+                    in_jobs = True
+                    continue
+                if tkey == "jobs" and trhs:
+                    errors.append(f"{label}:{lineno}: flow-style `jobs:` mapping is forbidden")
+                    continue
+                if in_jobs:
+                    _finalize_job()
+                    in_jobs = False
 
         if not in_jobs:
             if _is_block_scalar_header(stripped):
                 block_scalar_parent_indent = indent
+                block_scalar_is_run = False
             continue
 
         # Detect new job header (direct child under jobs:)
         if indent > 0 and (current_job_indent is None or indent == current_job_indent):
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_-]*:\s*$", stripped):
+            j_kv = _split_workflow_kv(stripped)
+            if j_kv is not None and re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", j_kv[0]):
                 current_job_indent = indent
                 _finalize_job()
-                current_job_id = stripped[:-1]
+                current_job_id = j_kv[0]
+                if j_kv[1]:
+                    errors.append(f"{label}:{lineno}: flow-style job definition for '{current_job_id}' is forbidden")
+                    jmap = _parse_flow_map_top_kv(j_kv[1])
+                    if _decode_yaml_quoted_scalar(jmap.get("permissions", "")).lower() == "write-all":
+                        errors.append(f"{label}:{lineno}: forbidden job-level `permissions: write-all`")
+                    _validate_flow_step_chunk(j_kv[1], comment, label, lineno, errors)
                 continue
 
         if current_job_id is None or current_job_indent is None:
@@ -324,53 +764,81 @@ def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
         if current_job_child_indent is None and indent > current_job_indent:
             current_job_child_indent = indent
 
-        # Leaving steps block when returning to job-child indent
-        if in_steps and indent <= steps_key_indent:
+        if in_job_permissions and indent <= job_permissions_indent:
+            in_job_permissions = False
+            job_permissions_indent = -1
+
+        if in_job_permissions and indent > job_permissions_indent:
+            jp_kv = _split_workflow_kv(stripped)
+            if jp_kv is None or not re.match(r"^[A-Za-z0-9_-]+$", jp_kv[0]) or jp_kv[1] not in ("read", "none", "write"):
+                errors.append(f"{label}:{lineno}: invalid job-level permission scope '{stripped}'")
+            elif jp_kv[1] == "write" and jp_kv[0] not in ALLOWED_JOB_WRITE_SCOPES:
+                errors.append(
+                    f"{label}:{lineno}: excessive job-level write permission '{jp_kv[0]}: write' (only {sorted(ALLOWED_JOB_WRITE_SCOPES)} allowed)"
+                )
+            continue
+
+        # Leaving steps block when returning to or above job-child indent (allow zero-indented `-` sequence at steps_key_indent!)
+        if in_steps and (indent < steps_key_indent or (indent == steps_key_indent and not is_seq_line)):
             _finalize_step()
             in_steps = False
             step_item_indent = None
 
         # Job-level keys
         if current_job_child_indent is not None and indent == current_job_child_indent and not in_steps:
-            if stripped.startswith("name:"):
-                job_name = stripped.split(":", 1)[1].strip().strip("'\"")
-                if job_name:
-                    current_job_display_name = job_name
-            elif stripped.startswith("timeout-minutes:"):
-                val_str = stripped.split(":", 1)[1].strip()
-                if val_str.isdigit() and int(val_str) > 0:
-                    current_job_has_timeout = True
-                else:
-                    errors.append(
-                        f"{label}:{lineno}: job '{current_job_id}' timeout-minutes must be a positive integer"
-                    )
-            elif stripped.startswith("steps:"):
-                current_job_has_steps = True
-                rhs = stripped.split(":", 1)[1].strip()
-                if rhs:
-                    # Flow-style steps: e.g. steps: [{ uses: actions/checkout@v4 }]
-                    for fm in FLOW_USES_RE.finditer(rhs):
-                        act = _validate_action_ref(fm.group(2), comment, label, lineno, errors)
-                        if act == "actions/checkout" and not re.search(
-                            r"persist-credentials\s*:\s*['\"]?false['\"]?", rhs, re.IGNORECASE
-                        ):
-                            errors.append(
-                                f"{label}:{lineno}: actions/checkout must set `persist-credentials: false`"
-                            )
-                else:
-                    in_steps = True
-                    steps_key_indent = indent
+            jk = _split_workflow_kv(stripped)
+            if jk is not None:
+                jkey, jrhs = jk
+                if jkey == "name":
+                    job_name = _decode_yaml_quoted_scalar(jrhs)
+                    if job_name:
+                        current_job_display_name = job_name
+                elif jkey == "permissions":
+                    jrhs_dec = _decode_yaml_quoted_scalar(jrhs)
+                    if not jrhs:
+                        in_job_permissions = True
+                        job_permissions_indent = indent
+                    elif jrhs_dec == "write-all":
+                        errors.append(f"{label}:{lineno}: forbidden job-level `permissions: write-all`")
+                    elif jrhs_dec not in ("read-all", "{}"):
+                        errors.append(f"{label}:{lineno}: unsupported job-level permissions value '{jrhs}'")
+                elif jkey == "uses":
+                    current_job_uses_reusable = True
+                    action_ref = _decode_yaml_quoted_scalar(jrhs)
+                    _validate_action_ref(action_ref, comment, label, lineno, errors)
+                elif jkey == "timeout-minutes":
+                    val_str = _decode_yaml_quoted_scalar(jrhs)
+                    if val_str.isdigit() and int(val_str) > 0:
+                        current_job_has_timeout = True
+                    else:
+                        errors.append(
+                            f"{label}:{lineno}: job '{current_job_id}' timeout-minutes must be a positive integer"
+                        )
+                elif jkey == "steps":
+                    current_job_has_steps = True
+                    if jrhs:
+                        d = _flow_bracket_delta(jrhs)
+                        if d > 0:
+                            flow_steps_depth = d
+                            flow_steps_buf = [(lineno, jrhs, comment)]
+                        else:
+                            _validate_flow_step_chunk(jrhs, comment, label, lineno, errors)
+                    else:
+                        in_steps = True
+                        steps_key_indent = indent
             if _is_block_scalar_header(stripped):
                 block_scalar_parent_indent = indent
+                block_scalar_is_run = False
             continue
 
         if not in_steps:
             if _is_block_scalar_header(stripped):
                 block_scalar_parent_indent = indent
+                block_scalar_is_run = False
             continue
 
         # Inside steps:
-        if stripped.startswith("- ") or stripped == "-":
+        if is_seq_line:
             if step_item_indent is None or indent == step_item_indent:
                 _finalize_step()
                 step_item_indent = indent
@@ -378,22 +846,19 @@ def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
                 if not item_body:
                     continue
                 if item_body.startswith("{"):
-                    for fm in FLOW_USES_RE.finditer(item_body):
-                        act = _validate_action_ref(fm.group(2), comment, label, lineno, errors)
-                        if act == "actions/checkout" and not re.search(
-                            r"persist-credentials\s*:\s*['\"]?false['\"]?", item_body, re.IGNORECASE
-                        ):
-                            errors.append(
-                                f"{label}:{lineno}: actions/checkout must set `persist-credentials: false`"
-                            )
+                    d = _flow_bracket_delta(item_body)
+                    if d > 0:
+                        flow_steps_depth = d
+                        flow_steps_buf = [(lineno, item_body, comment)]
+                    else:
+                        _validate_flow_step_chunk(item_body, comment, label, lineno, errors)
                     continue
-                # Treat inline `- key: val` as a step property at effective indent (indent + 2)
                 key_indent = indent + 2
                 line_body = item_body
             else:
-                # Nested list inside a step (e.g., under a key)
                 if _is_block_scalar_header(stripped):
                     block_scalar_parent_indent = indent
+                    block_scalar_is_run = False
                 continue
         else:
             key_indent = indent
@@ -403,36 +868,48 @@ def _parse_workflow(text: str, label: str) -> tuple[set[str], list[str]]:
         if step_in_with and key_indent <= step_with_indent:
             step_in_with = False
 
+        skv = _split_workflow_kv(line_body)
         if step_in_with and key_indent > step_with_indent:
-            m_pc = re.match(r"^persist-credentials:\s*(.+)$", line_body)
-            if m_pc and m_pc.group(1).strip().strip("'\"").lower() == "false":
-                step_persist_credentials_false = True
+            if skv is not None and skv[0] == "persist-credentials":
+                if _decode_yaml_quoted_scalar(skv[1]).strip().lower() == "false":
+                    step_persist_credentials_false = True
             if _is_block_scalar_header(line_body):
                 block_scalar_parent_indent = key_indent
+                block_scalar_is_run = False
             continue
 
-        # Step-level keys (order-independent: name/id/with/uses/run in any order!)
-        m_uses = re.match(r"^uses:\s*(.+)$", line_body)
-        if m_uses:
-            action_ref = m_uses.group(1).strip().strip("'\"")
-            act = _validate_action_ref(action_ref, comment, label, lineno, errors)
-            if act is not None:
-                step_uses_action = act
-                step_uses_line = lineno
-            continue
-
-        if re.match(r"^with:\s*$", line_body):
-            step_in_with = True
-            step_with_indent = key_indent
-            continue
-        m_with_inline = re.match(r"^with:\s*(\{.*\})\s*$", line_body)
-        if m_with_inline:
-            if re.search(r"persist-credentials\s*:\s*['\"]?false['\"]?", m_with_inline.group(1), re.IGNORECASE):
-                step_persist_credentials_false = True
-            continue
+        if skv is not None:
+            skey, srhs = skv
+            if skey == "uses":
+                action_ref = _decode_yaml_quoted_scalar(srhs)
+                act = _validate_action_ref(action_ref, comment, label, lineno, errors)
+                if act is not None:
+                    step_uses_action = act
+                    step_uses_line = lineno
+                continue
+            if skey == "run":
+                if _BLOCK_SCALAR_HEADER_RE.match(srhs):
+                    block_scalar_parent_indent = key_indent
+                    block_scalar_is_run = True
+                else:
+                    if _has_untrusted_run_expr(srhs):
+                        errors.append(
+                            f"{label}:{lineno}: untrusted GitHub expression interpolation in `run:` command (use env: instead)"
+                        )
+                    multiline_run_indent = key_indent
+                continue
+            if skey == "with":
+                if not srhs:
+                    step_in_with = True
+                    step_with_indent = key_indent
+                elif srhs.startswith("{"):
+                    if _flow_with_has_persist_credentials_false(srhs):
+                        step_persist_credentials_false = True
+                continue
 
         if _is_block_scalar_header(line_body):
             block_scalar_parent_indent = key_indent
+            block_scalar_is_run = False
 
     _finalize_job()
 
@@ -483,6 +960,7 @@ def check_rulesets(root: Path, workflow_contexts: set[str], require_rulesets: bo
         return [".github/rulesets: no *.json ruleset definitions found"] if require_rulesets else []
 
     errors: list[str] = []
+    has_main_ruleset = False
     for rs_path in json_files:
         label = f".github/rulesets/{rs_path.name}"
         text, err = _read_contained_text(rs_path, root, label)
@@ -491,13 +969,14 @@ def check_rulesets(root: Path, workflow_contexts: set[str], require_rulesets: bo
             continue
         _scan_leaks(text, label, errors)
         try:
-            data: Any = json.loads(text)
+            data: Any = json.loads(text, object_pairs_hook=_no_dup_object_pairs)
         except ValueError as exc:
             errors.append(f"{label}: invalid JSON ({exc})")
             continue
         if not isinstance(data, dict):
             errors.append(f"{label}: root must be a JSON object")
             continue
+        _scan_decoded_json_leaks(data, label, errors)
 
         name = data.get("name")
         if not isinstance(name, str) or not name.strip():
@@ -528,6 +1007,8 @@ def check_rulesets(root: Path, workflow_contexts: set[str], require_rulesets: bo
             errors.append(f"{label}: 'rules' must be a non-empty list")
             continue
 
+        seen_rule_types: set[str] = set()
+        pull_request_params: dict[str, Any] | None = None
         for idx, rule in enumerate(rules):
             if not isinstance(rule, dict):
                 errors.append(f"{label}: rules[{idx}] must be an object")
@@ -536,7 +1017,16 @@ def check_rulesets(root: Path, workflow_contexts: set[str], require_rulesets: bo
             if not isinstance(rtype, str) or rtype not in ALLOWED_RULE_TYPES:
                 errors.append(f"{label}: rules[{idx}].type invalid ({rtype!r})")
                 continue
-            if rtype == "required_status_checks":
+            if rtype in seen_rule_types:
+                errors.append(f"{label}: duplicate rule type '{rtype}' in rules[{idx}]")
+            seen_rule_types.add(rtype)
+            if rtype == "pull_request":
+                params = rule.get("parameters")
+                if not isinstance(params, dict):
+                    errors.append(f"{label}: rules[{idx}].parameters must be an object")
+                else:
+                    pull_request_params = params
+            elif rtype == "required_status_checks":
                 params = rule.get("parameters")
                 if not isinstance(params, dict):
                     errors.append(f"{label}: rules[{idx}].parameters must be an object")
@@ -570,6 +1060,92 @@ def check_rulesets(root: Path, workflow_contexts: set[str], require_rulesets: bo
                             errors.append(
                                 f"{label}: rules[{idx}].required_status_checks[{cidx}].integration_id must be a positive integer"
                             )
+
+        # Enforce supply-chain signed-commit and --merge-only policy on default/main branch rulesets.
+        targets_main = (
+            target == "branch"
+            and isinstance(ref_name, dict)
+            and isinstance(ref_name.get("include"), list)
+            and any(r in ("refs/heads/main", "~DEFAULT_BRANCH") for r in ref_name["include"])
+        )
+        if targets_main:
+            has_main_ruleset = True
+            if enforcement != "active":
+                errors.append(f"{label}: main branch ruleset must set enforcement='active', got {enforcement!r}")
+            exc_list = ref_name.get("exclude", []) if isinstance(ref_name, dict) else []
+            if isinstance(exc_list, list):
+                for pat in exc_list:
+                    if isinstance(pat, str) and (
+                        pat in ("refs/heads/main", "~DEFAULT_BRANCH") or any(g in pat for g in ("*", "?", "["))
+                    ):
+                        errors.append(f"{label}: main branch ruleset must not exclude '{pat}'")
+            bypass = data.get("bypass_actors")
+            if bypass:
+                errors.append(f"{label}: main branch ruleset must not declare bypass_actors")
+            for req_rule in ("required_signatures", "non_fast_forward", "deletion", "required_status_checks"):
+                if req_rule not in seen_rule_types:
+                    errors.append(f"{label}: main branch ruleset must include '{req_rule}' rule")
+            if "required_linear_history" in seen_rule_types:
+                errors.append(
+                    f"{label}: main branch ruleset must not set 'required_linear_history' (conflicts with --merge-only policy)"
+                )
+            if pull_request_params is None:
+                errors.append(f"{label}: main branch ruleset must include 'pull_request' rule enforcing allowed_merge_methods=['merge']")
+            else:
+                methods = pull_request_params.get("allowed_merge_methods")
+                if methods != ["merge"]:
+                    errors.append(
+                        f"{label}: pull_request.parameters.allowed_merge_methods must be ['merge'] (--merge-only policy), got {methods!r}"
+                    )
+    if require_rulesets and not has_main_ruleset:
+        errors.append(".github/rulesets: must define at least one active ruleset targeting 'refs/heads/main' or '~DEFAULT_BRANCH'")
+    return errors
+
+
+def check_dependabot(root: Path) -> list[str]:
+    label = ".github/dependabot.yml"
+    text, err = _read_contained_text(root / label, root, label)
+    if err or text is None:
+        return [err or f"{label}: missing required Dependabot configuration"]
+    errors: list[str] = []
+    _scan_leaks(text, label, errors)
+    try:
+        data = _parse_yaml_strict(text, label)
+    except _YamlParseError as exc:
+        return errors + [str(exc)]
+    if not isinstance(data, dict):
+        return errors + [f"{label}: root must be a YAML mapping"]
+    if data.get("version") != 2:
+        errors.append(f"{label}: 'version' must be integer 2")
+    updates = data.get("updates")
+    if not isinstance(updates, list) or not updates:
+        return errors + [f"{label}: 'updates' must be a non-empty list"]
+    has_gha_weekly = False
+    for idx, entry in enumerate(updates):
+        if not isinstance(entry, dict):
+            errors.append(f"{label}: updates[{idx}] must be a mapping")
+            continue
+        eco = entry.get("package-ecosystem")
+        directory = entry.get("directory")
+        sched = entry.get("schedule")
+        if not isinstance(eco, str) or not eco.strip():
+            errors.append(f"{label}: updates[{idx}].package-ecosystem must be a non-empty string")
+        if not isinstance(directory, str) or not directory.startswith("/"):
+            errors.append(f"{label}: updates[{idx}].directory must start with '/'")
+        if not isinstance(sched, dict) or sched.get("interval") not in ALLOWED_DEPENDABOT_INTERVALS:
+            errors.append(
+                f"{label}: updates[{idx}].schedule.interval must be one of {sorted(ALLOWED_DEPENDABOT_INTERVALS)}"
+            )
+        cooldown = entry.get("cooldown")
+        default_days = cooldown.get("default-days") if isinstance(cooldown, dict) else None
+        if isinstance(default_days, bool) or not isinstance(default_days, int) or default_days < 7:
+            errors.append(
+                f"{label}: updates[{idx}].cooldown.default-days must be an integer >= 7 (Zizmor dependabot-cooldown)"
+            )
+        if eco == "github-actions" and directory == "/" and isinstance(sched, dict) and sched.get("interval") == "weekly":
+            has_gha_weekly = True
+    if not has_gha_weekly:
+        errors.append(f"{label}: must configure weekly 'github-actions' updates for directory '/'")
     return errors
 
 
@@ -767,7 +1343,9 @@ def _parse_yaml_strict(text: str, label: str) -> Any:
         m_hdr = _BLOCK_SCALAR_HEADER_RE.match(header)
         if not m_hdr:
             raise _YamlParseError(f"{label}:{idx}: invalid block scalar header {header!r}")
-        style, chomp, ind_digit = m_hdr.groups()
+        style = m_hdr.group(1)
+        chomp = m_hdr.group(2) or m_hdr.group(5) or ""
+        ind_digit = m_hdr.group(3) or m_hdr.group(4) or ""
         explicit_indent = (parent_indent + int(ind_digit)) if ind_digit else None
         collected: list[tuple[int | None, str]] = []
         block_indent: int | None = explicit_indent
@@ -1245,8 +1823,9 @@ def check_repo(root: Path) -> list[str]:
     root = root.resolve()
     workflow_contexts, wf_errs = check_workflows(root)
     rs_errs = check_rulesets(root, workflow_contexts, require_rulesets=True)
+    dep_errs = check_dependabot(root)
     ch_errs = check_community_health(root)
-    return wf_errs + rs_errs + ch_errs
+    return wf_errs + rs_errs + dep_errs + ch_errs
 
 
 def main() -> int:
