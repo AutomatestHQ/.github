@@ -197,6 +197,37 @@ class CatalogParityTests(unittest.TestCase):
             self.assertTrue(any("path traversal" in e for e in errs), errs)
             self.assertTrue(any("contradicts forbidden list" in e for e in errs), errs)
 
+    def test_r2_hardening_html_entities_duplicate_json_keys_and_empty_manifest(self) -> None:
+        # 1. HTML entity smuggling in profile/README.md caught by both privacy firewall and undocumented-repo check.
+        with self._temp_repo() as root:
+            readme = root / "profile/README.md"
+            readme.write_text(
+                readme.read_text(encoding="utf-8")
+                + '\n<a href="https://github.com/AutomatestHQ/&#104;rsd-client">Demo</a>\n',
+                encoding="utf-8",
+            )
+            errs = mod.check_repo(root)
+            self.assertTrue(any("client hrsd-* repository/identifier" in e for e in errs), errs)
+            self.assertTrue(any("not declared as a publicRepo" in e for e in errs), errs)
+
+        # 2. Duplicate JSON keys in catalog.json rejected (prevents privacy-firewall / hex smuggling).
+        with self._temp_repo() as root:
+            cat_path = root / "profile/catalog.json"
+            raw = cat_path.read_text(encoding="utf-8").replace(
+                '"repo": "AutomatestHQ/shaft",',
+                '"repo": "AutomatestHQ/hrsd-client",\n      "repo": "AutomatestHQ/shaft",',
+                1,
+            )
+            cat_path.write_text(raw, encoding="utf-8")
+            errs = mod.check_repo(root)
+            self.assertTrue(any("duplicate JSON key 'repo'" in e for e in errs), errs)
+
+        # 3. Empty asset-manifest.json fails closed instead of silently skipping asset checks.
+        with self._temp_repo() as root:
+            (root / "profile/assets/asset-manifest.json").write_text('{"assets": []}', encoding="utf-8")
+            errs = mod.check_repo(root)
+            self.assertTrue(any("non-empty 'assets' list" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

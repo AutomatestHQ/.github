@@ -68,6 +68,18 @@ class _MockCDNHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, b"<html><!-- <svg --></html>", {"Content-Type": "image/svg+xml"}, head_only=head_only)
         elif p == f"{cdn}spoof-svg-doctype.svg":
             self._send(200, b'<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg"/>', {"Content-Type": "image/svg+xml"}, head_only=head_only)
+        elif p == f"{cdn}spoof-svg-utf16.svg":
+            utf16_svg = '<?xml version="1.0" encoding="utf-16"?>\n<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg"/>'.encode("utf-16")
+            self._send(200, utf16_svg, {"Content-Type": "image/svg+xml"}, head_only=head_only)
+        elif p == f"{cdn}dup-ct.png":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(VALID_PNG)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(VALID_PNG)
         elif p == f"{cdn}redirect-cdn.png":
             self._send(301, b"", {"Location": f"{cdn}ok.png"}, head_only=head_only)
         elif p == f"{cdn}missing.png":
@@ -322,6 +334,37 @@ class LiveCdnHealthMockServerTests(unittest.TestCase):
             (root / "profile").symlink_to(REPO_ROOT / "profile")
             _, _, errs = mod.extract_profile_targets(root)
             self.assertTrue(any("symlink" in e for e in errs), errs)
+
+    def test_r2_hardening_utf16_svg_dtd_dup_headers_malformed_ipv6_and_non_dict_json(self) -> None:
+        # 1. UTF-16 encoded SVG with DOCTYPE/ENTITY blocked via expat.
+        res_u16 = self._probe_local(f"{mod.CDN_PATH_PREFIX}spoof-svg-utf16.svg", kind="cdn", require_cdn_prefix=True)
+        self.assertFalse(res_u16.ok)
+        self.assertIn("DOCTYPE/ENTITY", res_u16.error or "")
+
+        # 2. Conflicting duplicate Content-Type headers rejected.
+        res_dup = self._probe_local(f"{mod.CDN_PATH_PREFIX}dup-ct.png", kind="cdn", require_cdn_prefix=True)
+        self.assertFalse(res_dup.ok)
+        self.assertIn("conflicting duplicate 'content-type'", res_dup.error or "")
+
+        # 3. Malformed IPv6 bracket URL fails cleanly with SSRF_BLOCKED (no uncaught ValueError).
+        res_ipv6 = mod.probe_url("https://[invalid/path", kind="link", allowed_hosts=mod.REPO_DOCS_ALLOWED_HOSTS)
+        self.assertFalse(res_ipv6.ok)
+        self.assertIn("SSRF_BLOCKED:", res_ipv6.error or "")
+
+        # 4. Non-dict JSON manifest/catalog and query/fragment in catalog asset path rejected cleanly.
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="cdn-nondict-") as td:
+            root = Path(td) / "repo"
+            (root / "profile" / "assets").mkdir(parents=True)
+            (root / "profile" / "assets" / "asset-manifest.json").write_text("[]", encoding="utf-8")
+            (root / "profile" / "README.md").write_text("See https://[bad-ipv6\n", encoding="utf-8")
+            (root / "profile" / "catalog.json").write_text(
+                '{"products": [{"lockupLight": "ok.svg?v=1"}]}', encoding="utf-8"
+            )
+            _, _, errs = mod.extract_profile_targets(root)
+            self.assertTrue(any("root must be a JSON object" in e for e in errs), errs)
+            self.assertTrue(any("malformed URL" in e for e in errs), errs)
+            self.assertTrue(any("query/fragment forbidden" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

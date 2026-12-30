@@ -14,7 +14,7 @@ import ssl
 import sys
 import time
 import urllib.parse
-import xml.etree.ElementTree as ET
+import xml.parsers.expat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -69,7 +69,10 @@ _URL_IN_DOC_RE = re.compile(r"https?://[^\s\"'<>`)\]]+", re.IGNORECASE)
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 _GIF_SIGS = (b"GIF87a", b"GIF89a")
-_XML_UNSAFE_RE = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
+class _UnsafeSVGError(ValueError):
+    """Raised when an SVG payload contains DOCTYPE/ENTITY declarations."""
 
 
 class SSRFBlockedError(ValueError):
@@ -169,7 +172,10 @@ def validate_url_policy(
     if _CTRL_CHAR_RE.search(url) or any(ch.isspace() for ch in url):
         raise SSRFBlockedError(f"URL contains control characters or whitespace: {url!r}")
 
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError as exc:
+        raise SSRFBlockedError(f"malformed URL {url!r}: {exc}") from exc
     scheme = parsed.scheme.lower()
     if allow_loopback_http:
         if scheme not in {"http", "https"}:
@@ -345,7 +351,7 @@ def _single_hop_request(
     timeout: float,
     max_body_bytes: int,
     allow_loopback_http: bool,
-) -> tuple[int, dict[str, str], bytes, bool]:
+) -> tuple[int, dict[str, list[str]], bytes, bool]:
     deadline = time.monotonic() + timeout
     target = parsed.path or "/"
     if parsed.query:
@@ -376,7 +382,9 @@ def _single_hop_request(
             conn.sock.settimeout(remaining)
         resp = conn.getresponse()
         status = int(resp.status)
-        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        resp_headers: dict[str, list[str]] = {}
+        for k, v in resp.getheaders():
+            resp_headers.setdefault(k.lower(), []).append(v)
         if method == "HEAD":
             body, truncated = b"", False
         else:
@@ -384,6 +392,16 @@ def _single_hop_request(
         return status, resp_headers, body, truncated
     finally:
         conn.close()
+
+
+def _single_header(headers: dict[str, list[str]], name: str) -> tuple[str | None, str | None]:
+    vals = headers.get(name, [])
+    if not vals:
+        return None, None
+    norm = [v.strip() for v in vals]
+    if len(set(norm)) > 1:
+        return None, f"conflicting duplicate {name!r} headers: {norm!r}"
+    return norm[0], None
 
 
 def _normalize_content_type(raw_ct: str | None) -> str:
@@ -402,14 +420,30 @@ def _verify_asset_magic(ext: str, payload: bytes) -> str | None:
         if not payload.startswith(_GIF_SIGS):
             return "payload missing GIF87a/GIF89a header"
     elif ext == ".svg":
-        if _XML_UNSAFE_RE.search(payload):
-            return "SVG payload contains forbidden DOCTYPE/ENTITY declaration"
+        root_tag: list[str] = []
+
+        def _reject_dtd(*_args: object) -> None:
+            raise _UnsafeSVGError("SVG payload contains forbidden DOCTYPE/ENTITY declaration")
+
+        def _start_elem(name: str, _attrs: dict[str, str]) -> None:
+            if not root_tag:
+                root_tag.append(name)
+
+        parser = xml.parsers.expat.ParserCreate(namespace_separator=" ")
+        parser.StartDoctypeDeclHandler = _reject_dtd
+        parser.EntityDeclHandler = _reject_dtd
+        parser.UnparsedEntityDeclHandler = _reject_dtd
+        parser.ExternalEntityRefHandler = lambda *_a: (_reject_dtd(), 0)[1]
+        parser.StartElementHandler = _start_elem
         try:
-            root = ET.fromstring(payload)
-        except ET.ParseError as exc:
+            parser.Parse(payload, True)
+        except _UnsafeSVGError as exc:
+            return str(exc)
+        except xml.parsers.expat.ExpatError as exc:
             return f"SVG payload is not valid XML ({exc})"
-        if root.tag not in ("{http://www.w3.org/2000/svg}svg", "svg"):
-            return f"SVG payload root element {root.tag!r} is not <svg>"
+        if not root_tag or root_tag[0] not in ("http://www.w3.org/2000/svg svg", "svg"):
+            found = root_tag[0] if root_tag else None
+            return f"SVG payload root element {found!r} is not <svg>"
     else:
         return f"unsupported CDN asset extension {ext!r}"
     return None
@@ -532,7 +566,10 @@ def _probe_url_once(
         except (OSError, TimeoutError, http.client.HTTPException, ssl.SSLError) as exc:
             return ProbeResult(url, kind, False, None, None, 0, current_url, f"request failed: {exc}")
 
-        content_type = _normalize_content_type(headers.get("content-type"))
+        raw_ct, ct_err = _single_header(headers, "content-type")
+        if ct_err is not None:
+            return ProbeResult(url, kind, False, status, None, len(body), current_url, ct_err)
+        content_type = _normalize_content_type(raw_ct)
 
         if status in REDIRECT_STATUSES:
             if kind == "cdn":
@@ -546,7 +583,10 @@ def _probe_url_once(
                     current_url,
                     f"CDN asset returned HTTP {status} redirect instead of direct HTTP 200",
                 )
-            loc = headers.get("location", "").strip()
+            loc_raw, loc_err = _single_header(headers, "location")
+            if loc_err is not None:
+                return ProbeResult(url, kind, False, status, content_type, len(body), current_url, loc_err)
+            loc = (loc_raw or "").strip()
             if not loc:
                 return ProbeResult(
                     url, kind, False, status, content_type, len(body), current_url, f"HTTP {status} missing Location header"
@@ -666,11 +706,15 @@ def extract_profile_targets(root: Path) -> tuple[list[tuple[str, str | None]], l
     else:
         try:
             mdata = json.loads(manifest_text)
-            for item in mdata.get("assets", []):
-                if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("sha256"), str):
-                    manifest_shas[item["path"]] = item["sha256"]
         except ValueError as exc:
             errors.append(f"profile/assets/asset-manifest.json: invalid JSON ({exc})")
+        else:
+            if not isinstance(mdata, dict) or not isinstance(mdata.get("assets"), list):
+                errors.append("profile/assets/asset-manifest.json: root must be a JSON object with 'assets' list")
+            else:
+                for item in mdata["assets"]:
+                    if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("sha256"), str):
+                        manifest_shas[item["path"]] = item["sha256"]
 
     # 2. Extract all URLs from profile/README.md.
     readme_text, r_err = _read_contained_text(root / "profile" / "README.md", root, "profile/README.md")
@@ -679,8 +723,12 @@ def extract_profile_targets(root: Path) -> tuple[list[tuple[str, str | None]], l
     else:
         for m in _URL_IN_DOC_RE.finditer(readme_text):
             raw_url = _strip_url_punctuation(m.group(0))
-            clean_url = urllib.parse.urldefrag(raw_url)[0]
-            parsed = urllib.parse.urlsplit(clean_url)
+            try:
+                clean_url = urllib.parse.urldefrag(raw_url)[0]
+                parsed = urllib.parse.urlsplit(clean_url)
+            except ValueError as exc:
+                errors.append(f"profile/README.md: malformed URL {raw_url!r} ({exc})")
+                continue
             host = _normalize_host(parsed.hostname)
             if parsed.scheme.lower() != "https":
                 errors.append(f"profile/README.md: non-HTTPS URL {clean_url!r}")
@@ -721,38 +769,44 @@ def extract_profile_targets(root: Path) -> tuple[list[tuple[str, str | None]], l
             except ValueError as exc:
                 errors.append(f"profile/catalog.json: invalid JSON ({exc})")
             else:
-                for prod in catalog.get("products", []):
-                    if not isinstance(prod, dict):
-                        continue
-                    for key in ("repoUrl", "docsUrl"):
-                        val = prod.get(key)
-                        if isinstance(val, str) and val:
-                            clean = urllib.parse.urldefrag(val)[0]
-                            try:
-                                validate_url_policy(clean, allowed_hosts=REPO_DOCS_ALLOWED_HOSTS)
-                            except SSRFBlockedError as exc:
-                                errors.append(f"profile/catalog.json: invalid {key} {clean!r} ({exc})")
-                            else:
-                                link_set.add(clean)
-                    for extra in prod.get("extraUrls", []) or []:
-                        if isinstance(extra, str) and extra:
-                            clean = urllib.parse.urldefrag(extra)[0]
-                            try:
-                                validate_url_policy(clean, allowed_hosts=REPO_DOCS_ALLOWED_HOSTS)
-                            except SSRFBlockedError as exc:
-                                errors.append(f"profile/catalog.json: invalid extraUrl {clean!r} ({exc})")
-                            else:
-                                link_set.add(clean)
-                    for asset_key in ("lockupLight", "lockupDark", "heroLight", "heroDark"):
-                        rel = prod.get(asset_key)
-                        if isinstance(rel, str) and rel:
-                            cdn_url = f"{CDN_BASE_PREFIX}{rel}"
-                            try:
-                                validate_url_policy(cdn_url, allowed_hosts=CDN_ALLOWED_HOSTS, require_cdn_prefix=True)
-                            except SSRFBlockedError as exc:
-                                errors.append(f"profile/catalog.json: invalid {asset_key} {rel!r} ({exc})")
-                            else:
-                                cdn_map.setdefault(cdn_url, manifest_shas.get(rel))
+                if not isinstance(catalog, dict) or not isinstance(catalog.get("products"), list):
+                    errors.append("profile/catalog.json: root must be a JSON object with 'products' list")
+                else:
+                    for prod in catalog["products"]:
+                        if not isinstance(prod, dict):
+                            continue
+                        for key in ("repoUrl", "docsUrl"):
+                            val = prod.get(key)
+                            if isinstance(val, str) and val:
+                                try:
+                                    clean = urllib.parse.urldefrag(val)[0]
+                                    validate_url_policy(clean, allowed_hosts=REPO_DOCS_ALLOWED_HOSTS)
+                                except (ValueError, SSRFBlockedError) as exc:
+                                    errors.append(f"profile/catalog.json: invalid {key} {val!r} ({exc})")
+                                else:
+                                    link_set.add(clean)
+                        for extra in prod.get("extraUrls", []) or []:
+                            if isinstance(extra, str) and extra:
+                                try:
+                                    clean = urllib.parse.urldefrag(extra)[0]
+                                    validate_url_policy(clean, allowed_hosts=REPO_DOCS_ALLOWED_HOSTS)
+                                except (ValueError, SSRFBlockedError) as exc:
+                                    errors.append(f"profile/catalog.json: invalid extraUrl {extra!r} ({exc})")
+                                else:
+                                    link_set.add(clean)
+                        for asset_key in ("lockupLight", "lockupDark", "heroLight", "heroDark"):
+                            rel = prod.get(asset_key)
+                            if isinstance(rel, str) and rel:
+                                if "?" in rel or "#" in rel:
+                                    errors.append(f"profile/catalog.json: query/fragment forbidden in {asset_key} {rel!r}")
+                                    continue
+                                cdn_url = f"{CDN_BASE_PREFIX}{rel}"
+                                try:
+                                    validate_url_policy(cdn_url, allowed_hosts=CDN_ALLOWED_HOSTS, require_cdn_prefix=True)
+                                except SSRFBlockedError as exc:
+                                    errors.append(f"profile/catalog.json: invalid {asset_key} {rel!r} ({exc})")
+                                else:
+                                    cdn_map.setdefault(cdn_url, manifest_shas.get(rel))
 
     return sorted(cdn_map.items()), sorted(link_set), errors
 

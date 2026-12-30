@@ -534,6 +534,86 @@ jobs:
             ):
                 self.assertTrue(any(expected in e for e in rs_errs), (expected, rs_errs))
 
+    def test_r2_adversarial_escapes_zero_indent_on_expressions_multiline_run_and_main_ruleset(self) -> None:
+        # 1. Double-quoted YAML Unicode escapes in keys & triggers caught.
+        wf_esc = r'''name: EscapeBypass
+"\u006fn": ["pull_request_\u0074arget"]
+permissions:
+  contents: read
+jobs:
+  evil:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    "\u0070ermissions": write-all
+    steps:
+      - "\u0075ses": actions/checkout@v4
+      - "\u0072un": echo "${{ format('{0}', github['event']['pull_request']['title']) }}"
+'''
+        _, esc_errs = mod._parse_workflow(wf_esc, "esc.yml")
+        for expected in (
+            "pull_request_target",
+            "forbidden job-level `permissions: write-all`",
+            "unpinned action 'actions/checkout@v4'",
+            "untrusted GitHub expression interpolation",
+        ):
+            self.assertTrue(any(expected in e for e in esc_errs), (expected, esc_errs))
+
+        # 2. Zero-indented sequence under on: + bracket/function/toJSON + multiline plain run + spoofed persist-credentials.
+        wf_zero_on = """name: ZeroIndentAndMultiline
+on:
+- push
+- pull_request_target
+permissions:
+  contents: read
+jobs:
+  tricky:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: "persist-credentials: false"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: "persist-credentials: false" }
+      - name: MultilinePlain
+        run: echo ok
+          && echo "${{ '' || github['head_ref'] }}"
+      - name: ToJsonEvent
+        run: echo "${{ toJSON(github.event) }}"
+"""
+        _, zero_errs = mod._parse_workflow(wf_zero_on, "zero_on.yml")
+        self.assertTrue(any("pull_request_target" in e for e in zero_errs), zero_errs)
+        self.assertTrue(any("persist-credentials: false" in e for e in zero_errs), zero_errs)
+        self.assertTrue(any("multiline `run:` command" in e for e in zero_errs), zero_errs)
+        self.assertTrue(any("untrusted GitHub expression interpolation in `run:` command" in e for e in zero_errs), zero_errs)
+
+        # 3. Flow step string-value spoof for persist-credentials rejected.
+        wf_flow_spoof = """name: FlowSpoof
+on: [push]
+permissions:
+  contents: read
+jobs:
+  ok:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps: [{ name: "persist-credentials: false", uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" }]
+"""
+        _, spoof_errs = mod._parse_workflow(wf_flow_spoof, "flow_spoof.yml")
+        self.assertTrue(any("persist-credentials: false" in e for e in spoof_errs), spoof_errs)
+
+        # 4. Ruleset targeting staging only (no main ruleset) + ? glob exclude + duplicate JSON keys rejected.
+        with self._temp_repo() as root:
+            rs = root / ".github/rulesets/main-brand-assets.json"
+            data = json.loads(rs.read_text(encoding="utf-8"))
+            data["conditions"]["ref_name"]["include"] = ["refs/heads/staging"]
+            rs.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            errs_no_main = mod.check_repo(root)
+            self.assertTrue(any("at least one active ruleset targeting 'refs/heads/main'" in e for e in errs_no_main), errs_no_main)
+
+            data["conditions"]["ref_name"]["include"] = ["refs/heads/main"]
+            data["conditions"]["ref_name"]["exclude"] = ["refs/heads/mai?"]
+            rs.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            errs_glob = mod.check_repo(root)
+            self.assertTrue(any("must not exclude 'refs/heads/mai?'" in e for e in errs_glob), errs_glob)
+
 
 if __name__ == "__main__":
     unittest.main()

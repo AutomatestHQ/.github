@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import sys
@@ -172,11 +173,20 @@ def _read_contained_text(path: Path, root: Path, label: str) -> tuple[str | None
         return None, f"{label}: unreadable UTF-8 ({exc})"
 
 
+def _no_dup_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        out[k] = v
+    return out
+
+
 def _decode_url_variants(text: str) -> list[str]:
     variants = [text]
     cur = text
-    for _ in range(3):
-        nxt = urllib.parse.unquote(cur)
+    for _ in range(4):
+        nxt = urllib.parse.unquote(html.unescape(cur))
         if nxt == cur:
             break
         variants.append(nxt)
@@ -292,7 +302,7 @@ def validate_catalog(root: Path) -> tuple[dict[str, Any] | None, list[str]]:
         return None, [err or "profile/catalog.json: unreadable"]
 
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_no_dup_object_pairs)
     except ValueError as exc:
         return None, [f"profile/catalog.json: invalid JSON ({exc})"]
     if not isinstance(data, dict):
@@ -491,6 +501,7 @@ def check_catalog_alignment(root: Path, catalog: dict[str, Any]) -> list[str]:
     errors: list[str] = []
 
     manifest_paths: set[str] = set()
+    manifest_loaded = False
     manifest_text, m_err = _read_contained_text(
         root / "profile" / "assets" / "asset-manifest.json", root, "profile/assets/asset-manifest.json"
     )
@@ -498,12 +509,17 @@ def check_catalog_alignment(root: Path, catalog: dict[str, Any]) -> list[str]:
         errors.append(m_err or "profile/assets/asset-manifest.json: unreadable")
     else:
         try:
-            mdata = json.loads(manifest_text)
-            for item in mdata.get("assets", []):
-                if isinstance(item, dict) and isinstance(item.get("path"), str):
-                    manifest_paths.add(item["path"])
+            mdata = json.loads(manifest_text, object_pairs_hook=_no_dup_object_pairs)
         except ValueError as exc:
             errors.append(f"profile/assets/asset-manifest.json: invalid JSON ({exc})")
+        else:
+            if not isinstance(mdata, dict) or not isinstance(mdata.get("assets"), list) or not mdata["assets"]:
+                errors.append("profile/assets/asset-manifest.json: must be a JSON object with non-empty 'assets' list")
+            else:
+                manifest_loaded = True
+                for item in mdata["assets"]:
+                    if isinstance(item, dict) and isinstance(item.get("path"), str):
+                        manifest_paths.add(item["path"])
 
     readme_text, r_err = _read_contained_text(root / "profile" / "README.md", root, "profile/README.md")
     if r_err or readme_text is None:
@@ -539,7 +555,7 @@ def check_catalog_alignment(root: Path, catalog: dict[str, Any]) -> list[str]:
                     errors.append(f"profile/catalog.json: product {pid!r} {akey} missing on disk: profile/assets/{rel}")
                 elif not asset_path.resolve().is_relative_to(assets_root_res):
                     errors.append(f"profile/catalog.json: product {pid!r} {akey} escapes profile/assets/: {rel}")
-                if manifest_paths and rel not in manifest_paths:
+                if manifest_loaded and rel not in manifest_paths:
                     errors.append(f"profile/catalog.json: product {pid!r} {akey} not in asset-manifest.json: {rel}")
 
         if prod.get("showInOrgProfile") is True and readme_text:
@@ -572,12 +588,15 @@ def check_catalog_alignment(root: Path, catalog: dict[str, Any]) -> list[str]:
                     errors.append(f"profile/README.md: missing parent-brand heroDark {hd!r}")
 
     if readme_text:
-        for m in _PUBLIC_ORG_REPO_URL_RE.finditer(readme_text):
-            repo_slug = m.group(1).lower()
-            if repo_slug not in catalog_public_repos:
-                errors.append(
-                    f"profile/README.md: links to AutomatestHQ/{m.group(1)} which is not declared as a publicRepo in profile/catalog.json"
-                )
+        seen_undoc: set[str] = set()
+        for variant in _decode_url_variants(readme_text):
+            for m in _PUBLIC_ORG_REPO_URL_RE.finditer(variant):
+                repo_slug = m.group(1).lower()
+                if repo_slug not in catalog_public_repos and repo_slug not in seen_undoc:
+                    seen_undoc.add(repo_slug)
+                    errors.append(
+                        f"profile/README.md: links to AutomatestHQ/{m.group(1)} which is not declared as a publicRepo in profile/catalog.json"
+                    )
 
     gov = catalog.get("governanceParity")
     rs_spec = gov.get("ruleset") if isinstance(gov, dict) else None
@@ -592,10 +611,11 @@ def check_catalog_alignment(root: Path, catalog: dict[str, Any]) -> list[str]:
             else:
                 errors.extend(scan_privacy_firewall(rs_text, rs_rel))
                 try:
-                    rs_data = json.loads(rs_text)
+                    rs_data = json.loads(rs_text, object_pairs_hook=_no_dup_object_pairs)
                 except ValueError as exc:
                     errors.append(f"{rs_rel}: invalid JSON ({exc})")
                 else:
+                    _scan_decoded_json(rs_data, (), rs_rel, errors)
                     rules = rs_data.get("rules", []) if isinstance(rs_data, dict) else []
                     by_type = {r.get("type"): r for r in rules if isinstance(r, dict) and isinstance(r.get("type"), str)}
                     if rs_spec.get("requiredSignatures") is True and "required_signatures" not in by_type:
