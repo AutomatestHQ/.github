@@ -27,7 +27,20 @@ BANNED_LEGACY_HEXES = frozenset({
     "#7FD8C4", "#4CC2FF", "#8CC8FF", "#7CC4FA", "#F5FDFF", "#DFF5F4", "#0EA5E9", "#14B8A6",
     "#E11D48",
 })
+BANNED_LEGACY_RGB = frozenset(
+    (int(hx[1:3], 16), int(hx[3:5], 16), int(hx[5:7], 16)) for hx in BANNED_LEGACY_HEXES
+)
+BANNED_LEGACY_RGB_TO_HEX: dict[tuple[int, int, int], str] = {
+    (int(hx[1:3], 16), int(hx[3:5], 16), int(hx[5:7], 16)): hx for hx in BANNED_LEGACY_HEXES
+}
 BANNED_BADGE_HEXES = frozenset({hx.lstrip("#") for hx in BANNED_LEGACY_HEXES} | {"00796B", "526378"})
+
+ASSET_MANIFEST_FILE = "asset-manifest.json"
+EXPECTED_ASSET_MANIFEST_SCHEMA = "caliber-asset-manifest/v1"
+EXPECTED_ASSET_MANIFEST_VERSION = "1.0.0"
+EXPECTED_ASSET_MANIFEST_CALIBER_SPEC = "2.1"
+ALLOWED_ASSET_TYPES = frozenset({"svg", "png", "gif", "woff2", "ttf", "css", "json"})
+_PNG_BANNED_HEX_CACHE: dict[str, tuple[str, ...]] = {}
 
 EXPECTED_PNG_DIMS: dict[str, tuple[int, int]] = {
     "automatest-github-hero-banner.png": (1280, 360),
@@ -56,6 +69,15 @@ PINNED_PNG_SHA256: dict[str, str] = {
     "automatest-master-profile-1440.png": "d9458841ba8c811cad83674cdb56437f5a95fb692468206725b934467a5ab9df",
 }
 CROSS_REPO_SIG_BANNERS: tuple[str, ...] = ("sig-banner-960x192.png", "sig-banner-480x96.png")
+# Hosted PNGs -> (brain identity subdirs to verify, canonical filename in brain identity/out/manifest.json).
+CROSS_REPO_BRAIN_ASSETS: dict[str, tuple[tuple[str, ...], str]] = {
+    "sig-banner-960x192.png": (("out", "signature"), "sig-banner-960x192.png"),
+    "sig-banner-480x96.png": (("out", "signature"), "sig-banner-480x96.png"),
+    "sig-mark-128.png": (("out", "signature"), "sig-mark-128.png"),
+    "sig-mark-64.png": (("out", "signature"), "sig-mark-64.png"),
+    "automatest-master-profile-1440.png": (("out",), "avatar-1440x1440-white-square.png"),
+    "automatest-logo-400x400.png": (("out",), "avatar-linkedin-400x400.png"),
+}
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 LOCKUP_W, LOCKUP_H = 2400.0, 1024.0
@@ -1673,6 +1695,131 @@ def _validate_png(path: Path) -> tuple[tuple[int, int], str]:
     return _validate_png_bytes(path.read_bytes())
 
 
+def _check_png_banned_hexes(data: bytes) -> list[str]:
+    """Decode non-interlaced 8-bit PNG pixels and return any exact matches in BANNED_LEGACY_HEXES."""
+    digest = hashlib.sha256(data).hexdigest()
+    cached = _PNG_BANNED_HEX_CACHE.get(digest)
+    if cached is not None:
+        return list(cached)
+
+    pos = 8
+    ihdr: tuple[int, int, int, int, int, int, int] | None = None
+    plte: bytes | None = None
+    trns: bytes | None = None
+    idat_parts: list[bytes] = []
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        ctype = data[pos + 4 : pos + 8]
+        cdata = data[pos + 8 : pos + 8 + length]
+        if ctype == b"IHDR" and length == 13:
+            ihdr = struct.unpack(">IIBBBBB", cdata)
+        elif ctype == b"PLTE":
+            plte = cdata
+        elif ctype == b"tRNS":
+            trns = cdata
+        elif ctype == b"IDAT":
+            idat_parts.append(cdata)
+        elif ctype == b"IEND":
+            break
+        pos += 12 + length
+
+    if ihdr is None:
+        raise ValueError("missing IHDR chunk for PNG pixel scan")
+    w, h, bit_depth, color_type, compression, filter_method, interlace = ihdr
+    if compression != 0 or filter_method != 0 or interlace != 0:
+        raise ValueError(f"unsupported PNG encoding (comp={compression}, flt={filter_method}, interlace={interlace})")
+    if bit_depth != 8:
+        raise ValueError(f"unsupported PNG bit depth {bit_depth} (expected 8)")
+    bpp_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    if color_type not in bpp_map:
+        raise ValueError(f"unsupported PNG color type {color_type}")
+    bpp = bpp_map[color_type]
+
+    raw = zlib.decompress(b"".join(idat_parts))
+    stride = w * bpp
+    expected_len = h * (stride + 1)
+    if len(raw) < expected_len:
+        raise ValueError(f"truncated PNG scanline stream ({len(raw)} < {expected_len})")
+
+    palette: list[tuple[int, int, int]] | None = None
+    if color_type == 3:
+        if plte is None or len(plte) % 3 != 0:
+            raise ValueError("indexed PNG missing valid PLTE chunk")
+        palette = [(plte[i], plte[i + 1], plte[i + 2]) for i in range(0, len(plte), 3)]
+
+    found_rgb: set[tuple[int, int, int]] = set()
+    prev = bytearray(stride)
+    idx = 0
+    for _ in range(h):
+        ftype = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx : idx + stride])
+        idx += stride
+        if ftype == 0:
+            pass
+        elif ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(bpp):
+                row[i] = (row[i] + (prev[i] >> 1)) & 0xFF
+            for i in range(bpp, stride):
+                row[i] = (row[i] + ((row[i - bpp] + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa = abs(p - a)
+                pb = abs(p - b)
+                pc = abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xFF
+        else:
+            raise ValueError(f"invalid PNG filter type {ftype}")
+        prev = row
+        rb = bytes(row)
+        if color_type == 2:
+            hits = set(zip(rb[0::3], rb[1::3], rb[2::3])) & BANNED_LEGACY_RGB
+            if hits:
+                found_rgb.update(hits)
+        elif color_type == 6:
+            hits = set(zip(rb[0::4], rb[1::4], rb[2::4])) & BANNED_LEGACY_RGB
+            if hits:
+                for r, g, b, a in zip(rb[0::4], rb[1::4], rb[2::4], rb[3::4]):
+                    if a >= 128 and (r, g, b) in hits:
+                        found_rgb.add((r, g, b))
+        elif color_type == 3 and palette is not None:
+            for pi in set(rb):
+                if pi >= len(palette):
+                    raise ValueError(f"PNG palette index {pi} out of range")
+                if trns is not None and pi < len(trns) and trns[pi] < 128:
+                    continue
+                if palette[pi] in BANNED_LEGACY_RGB:
+                    found_rgb.add(palette[pi])
+        elif color_type == 0:
+            for gv in set(rb):
+                rgb = (gv, gv, gv)
+                if rgb in BANNED_LEGACY_RGB:
+                    found_rgb.add(rgb)
+        elif color_type == 4:
+            for gv, a in zip(rb[0::2], rb[1::2]):
+                if a >= 128:
+                    rgb = (gv, gv, gv)
+                    if rgb in BANNED_LEGACY_RGB:
+                        found_rgb.add(rgb)
+
+    result = tuple(sorted(BANNED_LEGACY_RGB_TO_HEX[rgb] for rgb in found_rgb))
+    if len(_PNG_BANNED_HEX_CACHE) >= 256:
+        _PNG_BANNED_HEX_CACHE.clear()
+    _PNG_BANNED_HEX_CACHE[digest] = result
+    return list(result)
+
+
 def _decode_url_fully(raw: str, max_passes: int = 10) -> str:
     cur = html.unescape(raw)
     for _ in range(max_passes):
@@ -1956,7 +2103,38 @@ def _check_github_asset_url(doc_rel: str, scheme: str | None, auth_sep: str, raw
     return True, errs
 
 
-def _check_profile_readme_caliber_v2(doc_rel: str, dtext_visible: str, img_targets: set[str]) -> list[str]:
+class _ImgZeroClsParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.imgs: list[dict[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "img":
+            return
+        self.imgs.append({k.lower(): (v or "").strip() for k, v in attrs})
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+
+def _parse_pos_int_attr(raw: str | None) -> int | None:
+    if raw is None or not re.fullmatch(r"[1-9]\d*", raw):
+        return None
+    return int(raw)
+
+
+def _resolve_asset_dim_key(src: str) -> str | None:
+    path_only = re.split(r"[?#]", src, maxsplit=1)[0]
+    m = re.search(r"(?:^|/)profile/assets/(.+)$", path_only, re.I)
+    return m.group(1) if m else None
+
+
+def _check_profile_readme_caliber_v2(
+    doc_rel: str,
+    dtext_visible: str,
+    img_targets: set[str],
+    asset_dims: dict[str, tuple[float, float]] | None = None,
+) -> list[str]:
     errors: list[str] = []
     if re.search(r"<\s*(?:picture|source)\b", dtext_visible, re.I):
         errors.append(f"{doc_rel}: forbidden <picture>/<source> tag (use paired #gh-light-mode-only/#gh-dark-mode-only anchors)")
@@ -1986,6 +2164,48 @@ def _check_profile_readme_caliber_v2(doc_rel: str, dtext_visible: str, img_targe
             errors.append(f"{doc_rel}: mismatched #gh-*-mode-only fragments between anchor ({p_href!r}) and img ({p_src!r})")
     if re.search(r"#gh-(?:light|dark)-mode-only\?", dtext_visible, re.I):
         errors.append(f"{doc_rel}: trailing query string after #gh-*-mode-only fragment breaks GitHub CSS selector")
+
+    img_parser = _ImgZeroClsParser()
+    img_parser.feed(dtext_visible)
+    img_parser.close()
+    for img in img_parser.imgs:
+        src = img.get("src", "")
+        if not src:
+            continue
+        is_shields = bool(_SHIELDS_URL_RE.match(src))
+        is_lockup = "-lockup-" in src
+        w_val = _parse_pos_int_attr(img.get("width"))
+        h_val = _parse_pos_int_attr(img.get("height"))
+
+        if doc_rel == "profile/README.md":
+            if is_shields:
+                if h_val != 20:
+                    errors.append(f"{doc_rel}: Zero-CLS shields badge must declare height='20' for {src!r}")
+                continue
+            if w_val is None or h_val is None:
+                errors.append(f"{doc_rel}: Zero-CLS <img> missing explicit positive integer width/height for {src!r}")
+                continue
+        elif is_lockup:
+            if w_val is None or h_val is None:
+                errors.append(f"{doc_rel}: Zero-CLS lockup <img> missing explicit positive integer width/height for {src!r}")
+                continue
+        else:
+            continue
+
+        if is_lockup and str(h_val) not in ("72", "40"):
+            errors.append(f"{doc_rel}: lockup height must be 72 or 40 for {src!r}")
+        if asset_dims is not None and w_val is not None and h_val is not None:
+            dim_key = _resolve_asset_dim_key(src)
+            if dim_key and dim_key in asset_dims:
+                act_w, act_h = asset_dims[dim_key]
+                if act_h > 0:
+                    ratio_diff = abs((w_val / h_val) - (act_w / act_h))
+                    if ratio_diff > 0.05:
+                        errors.append(
+                            f"{doc_rel}: Zero-CLS aspect-ratio drift for {src!r} "
+                            f"(declared {w_val}x{h_val} vs intrinsic {act_w:g}x{act_h:g})"
+                        )
+
     if doc_rel != "profile/README.md":
         return errors
     base = "https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets"
@@ -1997,16 +2217,6 @@ def _check_profile_readme_caliber_v2(doc_rel: str, dtext_visible: str, img_targe
     for target in sorted(img_targets):
         if re.search(r"\.(?:png|jpe?g|webp)(?:[?#]|$)", target, re.I):
             errors.append(f"{doc_rel}: forbidden static image embed {target!r}")
-    for m_img in re.finditer(r"<img\b[^>]*>", dtext_visible, re.I):
-        tag = m_img.group(0)
-        ms = re.search(r'\bsrc="([^"]+)"', tag, re.I)
-        mh = re.search(r'\bheight="([^"]+)"', tag, re.I)
-        if not ms:
-            continue
-        src = ms.group(1)
-        if "-lockup-" in src:
-            if not mh or mh.group(1) not in ("72", "40"):
-                errors.append(f"{doc_rel}: lockup height must be 72 or 40 for {src!r}")
     return errors
 
 
@@ -2017,6 +2227,201 @@ def _validate_gif_bytes(data: bytes) -> tuple[int, int]:
     if w == 0 or h == 0:
         raise ValueError(f"invalid GIF dimensions {w}x{h}")
     return (w, h)
+
+
+def _iter_asset_files(assets: Path, assets_base: Path) -> tuple[list[tuple[str, Path]], list[str]]:
+    """Collect all hosted asset files under profile/assets/ (excluding asset-manifest.json)."""
+    found: list[tuple[str, Path]] = []
+    errors: list[str] = []
+
+    def walk_dir(cur: Path) -> None:
+        for entry in sorted(cur.iterdir(), key=lambda p: p.name):
+            rel = entry.relative_to(assets).as_posix()
+            if entry.is_symlink():
+                errors.append(f"profile/assets/{rel}: symlink is not allowed")
+                continue
+            try:
+                resolved = entry.resolve()
+            except OSError as exc:
+                errors.append(f"profile/assets/{rel}: unresolvable path ({exc})")
+                continue
+            if not resolved.is_relative_to(assets_base):
+                errors.append(f"profile/assets/{rel}: escapes profile/assets root")
+                continue
+            if entry.is_dir():
+                walk_dir(entry)
+            elif entry.is_file():
+                if rel == ASSET_MANIFEST_FILE:
+                    continue
+                found.append((rel, entry))
+
+    walk_dir(assets)
+    found.sort(key=lambda item: item[0])
+    return found, errors
+
+
+def _num_for_manifest(val: float) -> int | float:
+    return int(val) if float(val).is_integer() else round(float(val), 4)
+
+
+def build_asset_manifest(root: Path) -> dict[str, object]:
+    """Build deterministic Caliber v2.1 asset-manifest.json payload from profile/assets/."""
+    assets = (root / "profile" / "assets").resolve()
+    files, errs = _iter_asset_files(assets, assets)
+    if errs:
+        raise ValueError("; ".join(errs))
+    entries: list[dict[str, object]] = []
+    for rel, path in files:
+        raw = path.read_bytes()
+        ext = path.suffix.lstrip(".").lower()
+        entry: dict[str, object] = {
+            "path": rel,
+            "type": ext,
+            "bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        if ext == "png":
+            (w, h), _ = _validate_png_bytes(raw)
+            entry["width"] = w
+            entry["height"] = h
+        elif ext == "gif":
+            w, h = _validate_gif_bytes(raw)
+            entry["width"] = w
+            entry["height"] = h
+        elif ext == "svg":
+            xml_root = ET.fromstring(raw.decode("utf-8"))
+            w = _parse_num(xml_root.attrib.get("width", "0"))
+            h = _parse_num(xml_root.attrib.get("height", "0"))
+            entry["width"] = _num_for_manifest(w)
+            entry["height"] = _num_for_manifest(h)
+        entry["caliberV21Compliant"] = True
+        entries.append(entry)
+    return {
+        "schema": EXPECTED_ASSET_MANIFEST_SCHEMA,
+        "version": EXPECTED_ASSET_MANIFEST_VERSION,
+        "caliberSpec": EXPECTED_ASSET_MANIFEST_CALIBER_SPEC,
+        "bannedLegacyHexCount": len(BANNED_LEGACY_HEXES),
+        "assetCount": len(entries),
+        "assets": entries,
+    }
+
+
+def _check_asset_manifest(
+    root: Path,
+    assets: Path,
+    asset_dims: dict[str, tuple[float, float]],
+) -> list[str]:
+    errors: list[str] = []
+    assets_base = assets.resolve()
+    manifest_rel = f"profile/assets/{ASSET_MANIFEST_FILE}"
+    manifest_raw, m_err = _read_contained_bytes(assets / ASSET_MANIFEST_FILE, root, manifest_rel)
+    if m_err is not None or manifest_raw is None:
+        return [m_err or f"{manifest_rel}: missing required deterministic asset manifest"]
+    try:
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        return [f"{manifest_rel}: unreadable UTF-8 JSON ({exc})"]
+    if not isinstance(manifest, dict):
+        return [f"{manifest_rel}: root must be a JSON object"]
+
+    if manifest.get("schema") != EXPECTED_ASSET_MANIFEST_SCHEMA:
+        errors.append(f"{manifest_rel}: schema {manifest.get('schema')!r} != {EXPECTED_ASSET_MANIFEST_SCHEMA!r}")
+    if manifest.get("version") != EXPECTED_ASSET_MANIFEST_VERSION:
+        errors.append(f"{manifest_rel}: version {manifest.get('version')!r} != {EXPECTED_ASSET_MANIFEST_VERSION!r}")
+    if manifest.get("caliberSpec") != EXPECTED_ASSET_MANIFEST_CALIBER_SPEC:
+        errors.append(
+            f"{manifest_rel}: caliberSpec {manifest.get('caliberSpec')!r} != {EXPECTED_ASSET_MANIFEST_CALIBER_SPEC!r}"
+        )
+    banned_cnt = manifest.get("bannedLegacyHexCount")
+    if isinstance(banned_cnt, bool) or not isinstance(banned_cnt, int) or banned_cnt != len(BANNED_LEGACY_HEXES):
+        errors.append(
+            f"{manifest_rel}: bannedLegacyHexCount {banned_cnt!r} != {len(BANNED_LEGACY_HEXES)}"
+        )
+
+    entries = manifest.get("assets")
+    if not isinstance(entries, list) or not entries:
+        return errors + [f"{manifest_rel}: assets must be a non-empty JSON array"]
+
+    declared_count = manifest.get("assetCount")
+    if isinstance(declared_count, bool) or not isinstance(declared_count, int) or declared_count != len(entries):
+        errors.append(f"{manifest_rel}: assetCount {declared_count!r} != len(assets) ({len(entries)})")
+
+    disk_files, walk_errs = _iter_asset_files(assets, assets_base)
+    errors.extend(walk_errs)
+    disk_map = dict(disk_files)
+
+    seen_paths: list[str] = []
+    seen_set: set[str] = set()
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            errors.append(f"{manifest_rel}: assets[{idx}] must be a JSON object")
+            continue
+        rel = entry.get("path")
+        if not isinstance(rel, str) or not rel or "\\" in rel or rel.startswith("/") or ".." in rel.split("/") or rel == ASSET_MANIFEST_FILE:
+            errors.append(f"{manifest_rel}: assets[{idx}] invalid path {rel!r}")
+            continue
+        if rel in seen_set:
+            errors.append(f"{manifest_rel}: duplicate asset entry {rel!r}")
+            continue
+        seen_set.add(rel)
+        seen_paths.append(rel)
+
+        if entry.get("caliberV21Compliant") is not True:
+            errors.append(f"{manifest_rel}: {rel} must set caliberV21Compliant=true")
+
+        asset_path = disk_map.get(rel)
+        if asset_path is None:
+            errors.append(f"{manifest_rel}: pinned asset missing on disk: {rel}")
+            continue
+
+        raw, f_err = _read_contained_bytes(asset_path, assets_base, f"profile/assets/{rel}")
+        if f_err is not None or raw is None:
+            errors.append(f_err or f"profile/assets/{rel}: unreadable")
+            continue
+
+        exp_ext = asset_path.suffix.lstrip(".").lower()
+        got_type = entry.get("type")
+        if not isinstance(got_type, str) or got_type not in ALLOWED_ASSET_TYPES or got_type != exp_ext:
+            errors.append(f"{manifest_rel}: {rel} type {got_type!r} != expected {exp_ext!r}")
+
+        mbytes = entry.get("bytes")
+        if isinstance(mbytes, bool) or not isinstance(mbytes, int) or mbytes != len(raw):
+            errors.append(f"{manifest_rel}: {rel} byte count {mbytes!r} != actual {len(raw)}")
+
+        msha = entry.get("sha256")
+        got_sha = hashlib.sha256(raw).hexdigest()
+        if not isinstance(msha, str) or not re.fullmatch(r"[0-9a-f]{64}", msha) or msha != got_sha:
+            errors.append(
+                f"{manifest_rel}: {rel} SHA-256 mismatch (manifest={str(msha)[:12]} != actual={got_sha[:12]})"
+            )
+
+        if exp_ext in ("png", "gif", "svg"):
+            actual_dims = asset_dims.get(rel)
+            mw, mh = entry.get("width"), entry.get("height")
+            valid_types = (int,) if exp_ext in ("png", "gif") else (int, float)
+            if (
+                isinstance(mw, bool)
+                or isinstance(mh, bool)
+                or not isinstance(mw, valid_types)
+                or not isinstance(mh, valid_types)
+                or mw <= 0
+                or mh <= 0
+            ):
+                errors.append(f"{manifest_rel}: {rel} missing valid positive width/height ({mw!r}x{mh!r})")
+            elif actual_dims is not None:
+                if abs(float(mw) - actual_dims[0]) > 0.01 or abs(float(mh) - actual_dims[1]) > 0.01:
+                    errors.append(
+                        f"{manifest_rel}: {rel} dimensions {mw}x{mh} != actual {actual_dims[0]:g}x{actual_dims[1]:g}"
+                    )
+
+    if seen_paths != sorted(seen_paths):
+        errors.append(f"{manifest_rel}: assets array must be sorted deterministically by path")
+
+    unpinned = sorted(rel for rel in disk_map if rel not in seen_set)
+    for rel in unpinned:
+        errors.append(f"{manifest_rel}: unpinned hosted asset under profile/assets/: {rel}")
+
+    return errors
 
 
 def check_repo(root: Path) -> list[str]:
@@ -2049,6 +2454,7 @@ def check_repo(root: Path) -> list[str]:
             errors.append(f"profile/assets/{req_svg}: required Caliber Duo SVG missing, symlink, or escapes repo root")
 
     svgs = sorted((p for p in assets.iterdir() if p.suffix.lower() == ".svg"), key=lambda p: p.name)
+    asset_dims: dict[str, tuple[float, float]] = {}
     if not svgs:
         errors.append("profile/assets: no SVG files found")
     for svg in svgs:
@@ -2078,6 +2484,7 @@ def check_repo(root: Path) -> list[str]:
         if canvas_w <= 0 or canvas_h <= 0:
             errors.append(f"{label}: non-positive width/height {canvas_w}x{canvas_h}")
             continue
+        asset_dims[svg.name] = (canvas_w, canvas_h)
         canonical_product = ""
         svg_name_cf = svg.name.casefold()
         if svg.name in CHAOS_VR_SYMBOL_SVGS or svg.name in CHAOS_VR_LOCKUP_SVGS:
@@ -2136,9 +2543,17 @@ def check_repo(root: Path) -> list[str]:
             continue
         if got_dims != exp_dims:
             errors.append(f"profile/assets/{name}: dimensions {got_dims[0]}x{got_dims[1]} != {exp_dims[0]}x{exp_dims[1]}")
+        asset_dims[name] = (float(got_dims[0]), float(got_dims[1]))
         pinned_sha = PINNED_PNG_SHA256.get(name)
         if pinned_sha and got_sha != pinned_sha:
             errors.append(f"profile/assets/{name}: pinned SHA-256 changed ({got_sha[:12]} != {pinned_sha[:12]})")
+        try:
+            banned_png_hexes = _check_png_banned_hexes(p_raw)
+        except ValueError as exc:
+            errors.append(f"profile/assets/{name}: PNG pixel audit failed ({exc})")
+        else:
+            for bhx in banned_png_hexes:
+                errors.append(f"profile/assets/{name}: PNG contains banned legacy hex {bhx}")
 
     hero_l_raw, hl_err = _read_contained_bytes(assets / "hero-light.png", root, "profile/assets/hero-light.png")
     hero_b_raw, hb_err = _read_contained_bytes(assets / "automatest-github-hero-banner.png", root, "profile/assets/automatest-github-hero-banner.png")
@@ -2147,6 +2562,7 @@ def check_repo(root: Path) -> list[str]:
     elif hero_l_raw != hero_b_raw:
         errors.append("profile/assets: hero-light.png and automatest-github-hero-banner.png must stay byte-identical")
 
+    assets_base = assets.resolve()
     for hero_gif in ("hero-light.gif", "hero-dark.gif"):
         g_raw, g_err = _read_contained_bytes(assets / hero_gif, root, f"profile/assets/{hero_gif}")
         if g_err is not None or g_raw is None:
@@ -2157,10 +2573,28 @@ def check_repo(root: Path) -> list[str]:
         except ValueError as exc:
             errors.append(f"profile/assets/{hero_gif}: {exc}")
             continue
+        asset_dims[hero_gif] = (float(g_dims[0]), float(g_dims[1]))
         if g_dims != (960, 540):
             errors.append(f"profile/assets/{hero_gif}: dimensions {g_dims[0]}x{g_dims[1]} != 960x540")
 
-    assets_base = assets.resolve()
+    heroes_dir = assets / "heroes"
+    if heroes_dir.exists() and not heroes_dir.is_symlink() and heroes_dir.is_dir():
+        for gpath in sorted(heroes_dir.rglob("*.gif")):
+            rel_g = gpath.relative_to(assets).as_posix()
+            g_raw, g_err = _read_contained_bytes(gpath, assets_base, f"profile/assets/{rel_g}")
+            if g_err is not None or g_raw is None:
+                errors.append(g_err or f"profile/assets/{rel_g}: unreadable GIF")
+                continue
+            try:
+                g_dims = _validate_gif_bytes(g_raw)
+            except ValueError as exc:
+                errors.append(f"profile/assets/{rel_g}: {exc}")
+                continue
+            asset_dims[rel_g] = (float(g_dims[0]), float(g_dims[1]))
+            if g_dims != (960, 540):
+                errors.append(f"profile/assets/{rel_g}: dimensions {g_dims[0]}x{g_dims[1]} != 960x540")
+
+    errors.extend(_check_asset_manifest(root, assets, asset_dims))
     for doc_rel in ("README.md", "profile/README.md"):
         doc = root / doc_rel
         doc_raw, d_err = _read_contained_bytes(doc, root, doc_rel)
@@ -2194,7 +2628,7 @@ def check_repo(root: Path) -> list[str]:
                     expected_url = f"https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/{vr_lockup}{frag}"
                     if expected_url not in img_targets:
                         errors.append(f"{doc_rel}: missing Chaos VR lockup reference {vr_lockup!r}")
-            errors.extend(_check_profile_readme_caliber_v2(doc_rel, dtext_visible, img_targets))
+            errors.extend(_check_profile_readme_caliber_v2(doc_rel, dtext_visible, img_targets, asset_dims=asset_dims))
         errors.extend(_scan_text_legacy_hexes(doc_rel, dtext))
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
@@ -2374,13 +2808,14 @@ def _read_contained_bytes(path: Path, base: Path, label: str) -> tuple[bytes | N
 
 
 def check_brain_sig_banners(root: Path, brain_root: Path) -> list[str]:
-    """Verify hosted sig-banner PNGs match automatest-brain identity/{out,signature}/ and manifest.json."""
+    """Verify hosted pinned PNGs match automatest-brain identity/{out,signature}/ and manifest.json."""
     errors: list[str] = []
     if not brain_root.is_dir():
         return [f"brain directory missing: {brain_root}"]
     assets = root / "profile" / "assets"
     id_dir = brain_root / "brand" / "automatest" / "identity"
     manifest_path = id_dir / "out" / "manifest.json"
+    tracked_brain_files = {brain_fname for _, brain_fname in CROSS_REPO_BRAIN_ASSETS.values()}
     manifest_entries: dict[str, dict[str, object]] = {}
     manifest_ok = False
     manifest_raw, m_err = _read_contained_bytes(manifest_path, brain_root, f"brain manifest ({manifest_path})")
@@ -2400,57 +2835,67 @@ def check_brain_sig_banners(root: Path, brain_root: Path) -> list[str]:
                     if not isinstance(entry, dict):
                         continue
                     fname = entry.get("file")
-                    if fname in CROSS_REPO_SIG_BANNERS:
+                    if fname in tracked_brain_files:
                         if fname in manifest_entries:
                             errors.append(f"brain identity/out/manifest.json: duplicate entry for {fname}")
                         else:
                             manifest_entries[fname] = entry
 
-    for name in CROSS_REPO_SIG_BANNERS:
+    for name, (subdirs, brain_fname) in CROSS_REPO_BRAIN_ASSETS.items():
         hosted_data, h_err = _read_contained_bytes(assets / name, root, f"profile/assets/{name}")
         if h_err is not None or hosted_data is None:
             errors.append(h_err or f"profile/assets/{name}: missing for cross-repo check")
             continue
         hosted_sha = hashlib.sha256(hosted_data).hexdigest()
-        for sub in ("out", "signature"):
-            src_data, s_err = _read_contained_bytes(id_dir / sub / name, brain_root, f"brain identity/{sub}/{name}")
+        for sub in subdirs:
+            src_data, s_err = _read_contained_bytes(id_dir / sub / brain_fname, brain_root, f"brain identity/{sub}/{brain_fname}")
             if s_err is not None or src_data is None:
-                errors.append(s_err or f"brain identity/{sub}/{name}: missing")
+                errors.append(s_err or f"brain identity/{sub}/{brain_fname}: missing")
                 continue
             src_sha = hashlib.sha256(src_data).hexdigest()
             if src_sha != hosted_sha:
-                errors.append(f"profile/assets/{name}: SHA-256 drift vs brain identity/{sub}/{name} ({hosted_sha[:12]} != {src_sha[:12]})")
+                errors.append(
+                    f"profile/assets/{name}: SHA-256 drift vs brain identity/{sub}/{brain_fname} "
+                    f"({hosted_sha[:12]} != {src_sha[:12]})"
+                )
         if not manifest_ok:
             continue
-        entry = manifest_entries.get(name)
+        entry = manifest_entries.get(brain_fname)
         if entry is None:
-            errors.append(f"brain identity/out/manifest.json: missing entry for {name}")
+            errors.append(f"brain identity/out/manifest.json: missing entry for {brain_fname}")
             continue
         raw_sha = entry.get("sha256")
         if not isinstance(raw_sha, str) or not _SHA256_HEX_RE.match(raw_sha):
-            errors.append(f"brain identity/out/manifest.json: invalid sha256 for {name}")
+            errors.append(f"brain identity/out/manifest.json: invalid sha256 for {brain_fname}")
         elif raw_sha.lower() != hosted_sha:
-            errors.append(f"profile/assets/{name}: SHA-256 drift vs brain manifest.json ({hosted_sha[:12]} != {raw_sha.lower()[:12]})")
+            errors.append(
+                f"profile/assets/{name}: SHA-256 drift vs brain manifest.json ({hosted_sha[:12]} != {raw_sha.lower()[:12]})"
+            )
         if "bytes" in entry:
             mbytes = entry["bytes"]
             if isinstance(mbytes, bool) or not isinstance(mbytes, int) or mbytes != len(hosted_data):
-                errors.append(f"brain identity/out/manifest.json: byte count mismatch for {name} ({mbytes!r} != {len(hosted_data)})")
+                errors.append(f"brain identity/out/manifest.json: byte count mismatch for {brain_fname} ({mbytes!r} != {len(hosted_data)})")
         exp_dims = EXPECTED_PNG_DIMS.get(name)
         if exp_dims is not None:
             for dim_key, exp_val in (("width", exp_dims[0]), ("height", exp_dims[1])):
                 if dim_key in entry:
                     dval = entry[dim_key]
                     if isinstance(dval, bool) or not isinstance(dval, int) or dval != exp_val:
-                        errors.append(f"brain identity/out/manifest.json: {dim_key} mismatch for {name} ({dval!r} != {exp_val})")
+                        errors.append(f"brain identity/out/manifest.json: {dim_key} mismatch for {brain_fname} ({dval!r} != {exp_val})")
     return errors
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
-    ap.add_argument("--brain-dir", type=Path, default=None, help="Optional local automatest-brain checkout to verify sig-banner SHA-256 parity.")
+    ap.add_argument("--brain-dir", type=Path, default=None, help="Optional local automatest-brain checkout to verify pinned PNG SHA-256 parity.")
+    ap.add_argument("--write-manifest", action="store_true", help="Write deterministic profile/assets/asset-manifest.json before validating.")
     args = ap.parse_args()
     repo_root = args.root.resolve()
+    if args.write_manifest:
+        manifest_payload = build_asset_manifest(repo_root)
+        manifest_path = repo_root / "profile" / "assets" / ASSET_MANIFEST_FILE
+        manifest_path.write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8")
     errors = check_repo(repo_root)
     if args.brain_dir is not None:
         errors.extend(check_brain_sig_banners(repo_root, args.brain_dir.resolve()))
@@ -2459,8 +2904,8 @@ def main() -> int:
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
-    parity = "brain sig-banner parity verified" if args.brain_dir is not None else "brain sig-banner parity skipped; pass --brain-dir"
-    print(f"BRAND_ASSETS_PASS: SVG XML, caliber-v1, lockup clearance, palette partition, PNG integrity/pins & README refs verified ({parity}).")
+    parity = "brain PNG parity verified" if args.brain_dir is not None else "brain PNG parity skipped; pass --brain-dir"
+    print(f"BRAND_ASSETS_PASS: SVG XML, caliber-v1, lockup clearance, palette partition, PNG/manifest SHA-256 parity & Zero-CLS README verified ({parity}).")
     return 0
 
 

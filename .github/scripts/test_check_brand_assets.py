@@ -1,14 +1,17 @@
 """Unit tests for check_brand_assets.py (#16 hardening)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import time
 import unittest
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -29,6 +32,23 @@ def _copy_repo(dst: Path) -> Path:
 def _load_manifest(root: Path) -> tuple[Path, dict[str, object]]:
     mpath = root / "profile" / "assets" / "fonts" / "caliber-duo-font-manifest.json"
     return mpath, json.loads(mpath.read_text(encoding="utf-8"))
+
+
+def _sync_asset_manifest(root: Path) -> None:
+    payload = cba.build_asset_manifest(root)
+    (root / "profile" / "assets" / cba.ASSET_MANIFEST_FILE).write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def _make_rgb_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    def chunk(ctype: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = b"\x00" + bytes(rgb) * width
+    idat = zlib.compress(row * height)
+    return cba.PNG_SIG + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
 def _parse_workflow_steps(yaml_text: str) -> list[dict[str, str]]:
@@ -488,6 +508,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 text.replace("</svg>", '<rect x="0" y="0" width="10" height="10" style="fill: #FFFFFF; stroke-width: /* ok */ 2"/></svg>'),
                 encoding="utf-8",
             )
+            _sync_asset_manifest(root)
             self.assertEqual(cba.check_repo(root), [])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -670,6 +691,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 text.replace('fill="#FFFFFF"', 'fill="#FFFFFF" style="stroke-width: 2 !important; stroke-width: 200"', 1),
                 encoding="utf-8",
             )
+            _sync_asset_manifest(root)
             self.assertEqual(cba.check_repo(root), [])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -694,6 +716,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
                 text.replace("</svg>", r'<rect width="10" height="10" style="fill: /* \ */ #FFFFFF"/></svg>'),
                 encoding="utf-8",
             )
+            _sync_asset_manifest(root)
             self.assertEqual(cba.check_repo(root), [])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -717,6 +740,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
             updated = text.replace("<g transform=\"translate(24,24)", "<g stroke-width=\"2\" transform=\"translate(24,24)", 1)
             updated = updated.replace("<g transform=\"translate(283.2,170.4)", "<g style=\"stroke-width: 2\" transform=\"translate(283.2,170.4)", 1)
             svg.write_text(updated, encoding="utf-8")
+            _sync_asset_manifest(root)
             self.assertEqual(cba.check_repo(root), [])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -728,6 +752,7 @@ class CheckBrandAssetsTests(unittest.TestCase):
             idx = updated.rfind("<path ")
             updated = updated[:idx] + '<path style="stroke-width: 0" ' + updated[idx + len("<path ") :]
             svg.write_text(updated, encoding="utf-8")
+            _sync_asset_manifest(root)
             self.assertEqual(cba.check_repo(root), [])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1633,6 +1658,125 @@ jobs:
                 (root / "README.md").write_text(content, encoding="utf-8")
                 errs = cba.check_repo(root)
                 self.assertTrue(any(needle in e for e in errs), (label, errs))
+
+    def test_asset_manifest_sha256_parity_and_tamper_detection(self) -> None:
+        manifest_path = REPO_ROOT / "profile" / "assets" / cba.ASSET_MANIFEST_FILE
+        live_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(live_manifest, cba.build_asset_manifest(REPO_ROOT))
+        self.assertEqual(live_manifest["schema"], cba.EXPECTED_ASSET_MANIFEST_SCHEMA)
+        self.assertEqual(live_manifest["caliberSpec"], "2.1")
+        self.assertEqual(live_manifest["bannedLegacyHexCount"], 33)
+
+        # Tampered SVG without manifest update fails SHA-256 check deterministically.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            svg = root / "profile" / "assets" / "symbol-primary.svg"
+            svg.write_text(svg.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("symbol-primary.svg SHA-256 mismatch" in e for e in errs), errs)
+
+        # Unpinned extra asset under profile/assets/ fails deterministically.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            (root / "profile" / "assets" / "untracked.css").write_text("body{}\n", encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("unpinned hosted asset under profile/assets/: untracked.css" in e for e in errs), errs)
+
+        # Manifest tampering (unsorted, wrong dims, non-compliant flag, missing file) fails deterministically.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            mpath = root / "profile" / "assets" / cba.ASSET_MANIFEST_FILE
+            data = json.loads(mpath.read_text(encoding="utf-8"))
+            data["assets"][0], data["assets"][1] = data["assets"][1], data["assets"][0]
+            data["assets"][0]["caliberV21Compliant"] = False
+            data["assets"][0]["width"] = 9999
+            data["assets"].append({
+                "path": "ghost.png",
+                "type": "png",
+                "bytes": 10,
+                "sha256": "0" * 64,
+                "width": 10,
+                "height": 10,
+                "caliberV21Compliant": True,
+            })
+            mpath.write_text(json.dumps(data), encoding="utf-8")
+            errs = cba.check_repo(root)
+            self.assertTrue(any("must be sorted deterministically" in e for e in errs), errs)
+            self.assertTrue(any("caliberV21Compliant=true" in e for e in errs), errs)
+            self.assertTrue(any("dimensions 9999x" in e for e in errs), errs)
+            self.assertTrue(any("pinned asset missing on disk: ghost.png" in e for e in errs), errs)
+            self.assertTrue(any("assetCount" in e for e in errs), errs)
+
+    def test_png_banned_legacy_hex_pixel_rejection(self) -> None:
+        clean_png = _make_rgb_png(4, 4, (0x00, 0x33, 0x5C))
+        self.assertEqual(cba._check_png_banned_hexes(clean_png), [])
+        banned_png = _make_rgb_png(4, 4, (0xE1, 0x1D, 0x48))
+        self.assertEqual(cba._check_png_banned_hexes(banned_png), ["#E11D48"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            target = root / "profile" / "assets" / "automatest-logo-400x400.png"
+            target.write_bytes(_make_rgb_png(400, 400, (0x8C, 0xC8, 0xFF)))
+            _sync_asset_manifest(root)
+            errs = cba.check_repo(root)
+            self.assertTrue(any("automatest-logo-400x400.png: PNG contains banned legacy hex #8CC8FF" in e for e in errs), errs)
+
+    def test_zero_cls_profile_and_root_readme_gate(self) -> None:
+        # Missing width/height, non-integer dims, aspect-ratio drift, and unsized shields badge fail deterministically.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            p = root / "profile" / "README.md"
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                .replace('width="289" height="72"', 'height="72"', 1)
+                .replace('width="820" height="461"', 'width="820" height="200"', 1)
+                .replace('alt="automatest.org" height="20"', 'alt="automatest.org"', 1),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("Zero-CLS <img> missing explicit positive integer width/height" in e for e in errs), errs)
+            self.assertTrue(any("Zero-CLS aspect-ratio drift" in e for e in errs), errs)
+            self.assertTrue(any("Zero-CLS shields badge must declare height='20'" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            rd = root / "README.md"
+            rd.write_text(
+                rd.read_text(encoding="utf-8").replace('width="289" height="72"', 'width="100%" height="72"', 1),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("README.md: Zero-CLS lockup <img> missing explicit positive integer width/height" in e for e in errs), errs)
+
+    def test_brain_pinned_png_parity_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            root = _copy_repo(td)
+            brain = td / "brain"
+            out_dir = brain / "brand" / "automatest" / "identity" / "out"
+            sig_dir = brain / "brand" / "automatest" / "identity" / "signature"
+            out_dir.mkdir(parents=True)
+            sig_dir.mkdir(parents=True)
+            manifest_assets: list[dict[str, object]] = []
+            for hosted_name, (subdirs, brain_name) in cba.CROSS_REPO_BRAIN_ASSETS.items():
+                raw = (root / "profile" / "assets" / hosted_name).read_bytes()
+                w, h = cba.EXPECTED_PNG_DIMS[hosted_name]
+                for sub in subdirs:
+                    (brain / "brand" / "automatest" / "identity" / sub / brain_name).write_bytes(raw)
+                manifest_assets.append({
+                    "file": brain_name,
+                    "width": w,
+                    "height": h,
+                    "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                })
+            (out_dir / "manifest.json").write_text(json.dumps({"assets": manifest_assets}), encoding="utf-8")
+            self.assertEqual(cba.check_brain_sig_banners(root, brain), [])
+
+            # Tamper sig-mark-128.png in brain -> deterministic drift error.
+            (out_dir / "sig-mark-128.png").write_bytes(b"drifted")
+            errs = cba.check_brain_sig_banners(root, brain)
+            self.assertTrue(any("sig-mark-128.png: SHA-256 drift vs brain identity/out/sig-mark-128.png" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

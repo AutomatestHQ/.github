@@ -3,10 +3,10 @@
   <br>
   <strong>Test Automation &amp; Disciplined AI Engineering.</strong><br>Production-grade E2E automation engines, provider-neutral agent harnesses, and first-principles SDET mastery since 2014.
   <br><br>
-  <a href="https://www.automatest.org/"><img src="https://img.shields.io/badge/website-automatest.org-005596?style=flat-square&labelColor=0F172A" alt="automatest.org"></a>
-  <a href="https://docs.automatest.org/"><img src="https://img.shields.io/badge/docs-docs.automatest.org-00335C?style=flat-square&labelColor=0F172A" alt="Documentation"></a>
-  <a href="https://www.linkedin.com/company/64714967/"><img src="https://img.shields.io/badge/LinkedIn-Automatest-005596?style=flat-square&labelColor=0F172A&logo=linkedin&logoColor=white" alt="LinkedIn"></a>
-  <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-00335C?style=flat-square&labelColor=0F172A" alt="License">
+  <a href="https://www.automatest.org/"><img src="https://img.shields.io/badge/website-automatest.org-005596?style=flat-square&labelColor=0F172A" alt="automatest.org" height="20"></a>
+  <a href="https://docs.automatest.org/"><img src="https://img.shields.io/badge/docs-docs.automatest.org-00335C?style=flat-square&labelColor=0F172A" alt="Documentation" height="20"></a>
+  <a href="https://www.linkedin.com/company/64714967/"><img src="https://img.shields.io/badge/LinkedIn-Automatest-005596?style=flat-square&labelColor=0F172A&logo=linkedin&logoColor=white" alt="LinkedIn" height="20"></a>
+  <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-00335C?style=flat-square&labelColor=0F172A" alt="License" height="20">
   <br><br>
   <a href="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.gif#gh-light-mode-only"><img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.gif#gh-light-mode-only" alt="Automatest ecosystem live workflow" width="820" height="461"></a><a href="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-dark.gif#gh-dark-mode-only"><img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-dark.gif#gh-dark-mode-only" alt="Automatest ecosystem live workflow" width="820" height="461"></a>
 </div>
