@@ -1252,16 +1252,40 @@ jobs:
         # Valid relative refs, data: URI srcset commas, and commented-out tags pass cleanly.
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_repo(Path(tmp))
+            rd = root / "README.md"
+            rd.write_text(
+                rd.read_text(encoding="utf-8")
+                + '\n<img src="profile/assets/hero-light.png" alt="ok">\n'
+                + '![ok](./profile/assets/hero-dark.png)\n'
+                + '<source srcset="data:image/png;base64,iVBORw0KGgo= 1x, profile/assets/hero-light.png 2x">\n',
+                encoding="utf-8",
+            )
             p = root / "profile" / "README.md"
             p.write_text(
                 p.read_text(encoding="utf-8")
-                + '\n<img src="assets/hero-light.png" alt="ok">\n'
-                + '![ok](./assets/hero-dark.png)\n'
-                + '<source srcset="data:image/png;base64,iVBORw0KGgo= 1x, assets/hero-light.png 2x">\n'
-                + '<!-- <img src="assets/missing-commented.png"> -->\n',
+                + '\n<!-- <img src="assets/missing-commented.png"> -->\n',
                 encoding="utf-8",
             )
             self.assertEqual(cba.check_repo(root), [])
+
+        # Caliber v2.1 profile/README.md rejects <picture>/<source>, anchor whitespace, static PNGs, bad lockup height, and missing hero GIFs.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            p = root / "profile" / "README.md"
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                .replace("hero-dark.gif#gh-dark-mode-only", "hero-dark.png#gh-dark-mode-only")
+                .replace("</a><a href=\"https://github.com/AutomatestHQ/shaft#gh-dark-mode-only\"", "</a> <a href=\"https://github.com/AutomatestHQ/shaft#gh-dark-mode-only\"")
+                .replace('height="40"', 'height="48"', 1)
+                + '\n<picture><source srcset="x"></picture>\n',
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("forbidden <picture>/<source> tag" in e for e in errs), errs)
+            self.assertTrue(any("whitespace forbidden between paired" in e for e in errs), errs)
+            self.assertTrue(any("missing hero GIF reference 'hero-dark.gif'" in e for e in errs), errs)
+            self.assertTrue(any("forbidden static image embed" in e for e in errs), errs)
+            self.assertTrue(any("lockup height must be 72 or 40" in e for e in errs), errs)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_repo(Path(tmp))
