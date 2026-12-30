@@ -1956,6 +1956,43 @@ def _check_github_asset_url(doc_rel: str, scheme: str | None, auth_sep: str, raw
     return True, errs
 
 
+def _check_profile_readme_caliber_v2(doc_rel: str, dtext_visible: str, img_targets: set[str]) -> list[str]:
+    errors: list[str] = []
+    if re.search(r"<\s*(?:picture|source)\b", dtext_visible, re.I):
+        errors.append(f"{doc_rel}: forbidden <picture>/<source> tag (use paired #gh-light-mode-only/#gh-dark-mode-only anchors)")
+    if re.search(r"</a>\s+<a\b[^>]*#gh-dark-mode-only", dtext_visible, re.I):
+        errors.append(f"{doc_rel}: whitespace forbidden between paired #gh-light-mode-only/#gh-dark-mode-only anchors")
+    base = "https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets"
+    for hero_gif in ("hero-light.gif", "hero-dark.gif"):
+        frag = "#gh-dark-mode-only" if "dark" in hero_gif else "#gh-light-mode-only"
+        exp = f"{base}/{hero_gif}{frag}"
+        if exp not in img_targets:
+            errors.append(f"{doc_rel}: missing hero GIF reference {hero_gif!r}")
+    for target in sorted(img_targets):
+        if re.search(r"\.(?:png|jpe?g|webp)(?:[?#]|$)", target, re.I):
+            errors.append(f"{doc_rel}: forbidden static image embed {target!r}")
+    for m_img in re.finditer(r"<img\b[^>]*>", dtext_visible, re.I):
+        tag = m_img.group(0)
+        ms = re.search(r'\bsrc="([^"]+)"', tag, re.I)
+        mh = re.search(r'\bheight="([^"]+)"', tag, re.I)
+        if not ms:
+            continue
+        src = ms.group(1)
+        if "-lockup-" in src:
+            if not mh or mh.group(1) not in ("72", "40"):
+                errors.append(f"{doc_rel}: lockup height must be 72 or 40 for {src!r}")
+    return errors
+
+
+def _validate_gif_bytes(data: bytes) -> tuple[int, int]:
+    if len(data) < 10 or data[:6] not in (b"GIF87a", b"GIF89a"):
+        raise ValueError("invalid GIF signature/length")
+    w, h = struct.unpack("<HH", data[6:10])
+    if w == 0 or h == 0:
+        raise ValueError(f"invalid GIF dimensions {w}x{h}")
+    return (w, h)
+
+
 def check_repo(root: Path) -> list[str]:
     root = root.resolve()
     errors: list[str] = []
@@ -2084,6 +2121,19 @@ def check_repo(root: Path) -> list[str]:
     elif hero_l_raw != hero_b_raw:
         errors.append("profile/assets: hero-light.png and automatest-github-hero-banner.png must stay byte-identical")
 
+    for hero_gif in ("hero-light.gif", "hero-dark.gif"):
+        g_raw, g_err = _read_contained_bytes(assets / hero_gif, root, f"profile/assets/{hero_gif}")
+        if g_err is not None or g_raw is None:
+            errors.append(g_err or f"profile/assets/{hero_gif}: required GIF missing")
+            continue
+        try:
+            g_dims = _validate_gif_bytes(g_raw)
+        except ValueError as exc:
+            errors.append(f"profile/assets/{hero_gif}: {exc}")
+            continue
+        if g_dims != (960, 540):
+            errors.append(f"profile/assets/{hero_gif}: dimensions {g_dims[0]}x{g_dims[1]} != 960x540")
+
     assets_base = assets.resolve()
     for doc_rel in ("README.md", "profile/README.md"):
         doc = root / doc_rel
@@ -2109,11 +2159,13 @@ def check_repo(root: Path) -> list[str]:
             for prod_name in CHAOS_CANONICAL_PRODUCT_NAMES:
                 if not re.search(rf"\b{re.escape(prod_name)}\b", dtext_visible):
                     errors.append(f"{doc_rel}: missing canonical Chaos product name {prod_name!r}")
-            img_targets = set(_extract_image_targets(dtext))
+            img_targets = set(_extract_image_targets(dtext_visible))
             for vr_lockup in sorted(CHAOS_VR_LOCKUP_SVGS):
-                expected_url = f"https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/{vr_lockup}"
+                frag = "#gh-dark-mode-only" if "dark" in vr_lockup else "#gh-light-mode-only"
+                expected_url = f"https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/{vr_lockup}{frag}"
                 if expected_url not in img_targets:
                     errors.append(f"{doc_rel}: missing Chaos VR lockup reference {vr_lockup!r}")
+            errors.extend(_check_profile_readme_caliber_v2(doc_rel, dtext_visible, img_targets))
         errors.extend(_scan_text_legacy_hexes(doc_rel, dtext))
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
