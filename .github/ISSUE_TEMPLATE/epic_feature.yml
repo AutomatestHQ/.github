@@ -1,0 +1,81 @@
+name: Feature / Epic Request
+description: Propose a feature, enhancement, or PDCA epic with Caliber v2.1 and real E2E acceptance criteria.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for focused enhancements and PDCA epics across **AutomatestHQ** repositories (`SHAFT Engine`, `Chaos Engine`, `Chaos Control`, `Chaos Terminal`, `Chaos Cut`, `Chaos VR`, `Chaos Hub`).
+        Every proposal must define concrete file targets and real end-to-end acceptance criteria (no mock-only contract theater).
+  - type: dropdown
+    id: product
+    attributes:
+      label: Target Product / Surface
+      description: Select the primary AutomatestHQ product or org surface for this workstream.
+      options:
+        - SHAFT Engine
+        - Chaos Engine
+        - Chaos Control
+        - Chaos Terminal
+        - Chaos Cut
+        - Chaos VR
+        - Chaos Hub
+        - Automatest Org Profile / Docs
+        - Cross-Repo / Org-Wide
+    validations:
+      required: true
+  - type: textarea
+    id: business_value
+    attributes:
+      label: Business & User Value
+      description: What user or engineering workflow is blocked, degraded, or unlocked by this change?
+      placeholder: Explain the concrete user value and why it matters now.
+    validations:
+      required: true
+  - type: textarea
+    id: file_targets
+    attributes:
+      label: Exact Files & Surfaces to Inspect/Edit
+      description: Enumerate exact repository paths, workflows, schemas, or UI screens in scope.
+      placeholder: |
+        - `path/to/component`
+        - `.github/workflows/...`
+    validations:
+      required: true
+  - type: textarea
+    id: deliverables
+    attributes:
+      label: Concrete Deliverables
+      description: List atomic, verifiable deliverables and minimal design boundaries.
+      placeholder: |
+        - [ ] Deliverable 1
+        - [ ] Deliverable 2
+    validations:
+      required: true
+  - type: textarea
+    id: caliber_requirements
+    attributes:
+      label: Caliber v2.1 UI/UX Requirements
+      description: Specify Obsidian-First `#0F172A` surfaces, 6-token brand partition, 0% 33-hex legacy blocklist, WCAG 2.2 SC 1.4.11 `#64748B`, Zero-CLS dual-theme lockups (`#gh-*-mode-only` in GitHub READMEs), motion physics, and Space-Separated Title Case naming — or write `N/A`.
+      placeholder: "Obsidian-First #0F172A, 0% banned legacy hexes, Zero-CLS explicit width/height, Space-Separated Title Case product names (or N/A)."
+    validations:
+      required: true
+  - type: textarea
+    id: e2e_acceptance
+    attributes:
+      label: Real E2E User Journey Test Acceptance Criteria
+      description: Specify concrete end-to-end execution commands, user journeys, and negative/failure-path checks proving the feature works (no stubbed or mock-only contract theater).
+      placeholder: |
+        - [ ] Run real E2E command: `...`
+        - [ ] Verify deterministic failure on malformed/tampered input
+    validations:
+      required: true
+  - type: checkboxes
+    id: quality_gates
+    attributes:
+      label: Quality & Governance Gates
+      options:
+        - label: Acceptance criteria enforce real E2E user journey verification (anti-contract-theater).
+          required: true
+        - label: Copy and assets follow Caliber v2.1 and Space-Separated Title Case product naming.
+          required: true

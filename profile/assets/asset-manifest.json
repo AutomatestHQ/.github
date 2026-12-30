@@ -1,0 +1,736 @@
+{
+  "schema": "caliber-asset-manifest/v1",
+  "version": "1.0.0",
+  "caliberSpec": "2.1",
+  "bannedLegacyHexCount": 33,
+  "assetCount": 83,
+  "assets": [
+    {
+      "path": "automatest-github-hero-banner.png",
+      "type": "png",
+      "bytes": 31864,
+      "sha256": "ab6e6922160d7a0a1b7b275d307f553d9644bdf9a04cb9d44972bf679985e522",
+      "width": 1280,
+      "height": 360,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "automatest-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1604,
+      "sha256": "ab0d500a43564bee8b356f97e42d5cef49416a8e669c37ac15375d37c749c8fd",
+      "width": 962.2,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "automatest-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1604,
+      "sha256": "391592bca84ac5137d9760aba8f7526f706037901b46d66d1842db01b7c2b717",
+      "width": 962.2,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "automatest-logo-400x400.png",
+      "type": "png",
+      "bytes": 10632,
+      "sha256": "52809c59e030bb739a43b52dae9a26f92c2c2ca99d259fb7c1c679ed02ee0a70",
+      "width": 400,
+      "height": 400,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "automatest-logo-800x800.png",
+      "type": "png",
+      "bytes": 13116,
+      "sha256": "c38915fa44b50eacb54fc2d4a9e29a869c45cddaf99d49dff8ce01e8d5c6c46e",
+      "width": 800,
+      "height": 800,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "automatest-master-profile-1440.png",
+      "type": "png",
+      "bytes": 28546,
+      "sha256": "d9458841ba8c811cad83674cdb56437f5a95fb692468206725b934467a5ab9df",
+      "width": 1440,
+      "height": 1440,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "automatest-wordmark-caliber.svg",
+      "type": "svg",
+      "bytes": 2667,
+      "sha256": "c01b87c0db96f3581058f597cd9ecf3f2c5221d76c9fc363189aab045007e138",
+      "width": 1120,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "automatest-wordmark-clean.png",
+      "type": "png",
+      "bytes": 25372,
+      "sha256": "bca3c74a3a7ffc8385d5dd632b19d400b46f11f915dbb18e74bcb5bf016c60da",
+      "width": 2048,
+      "height": 440,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "automatest-wordmark.svg",
+      "type": "svg",
+      "bytes": 2700,
+      "sha256": "0117087cf825df9eb932ab404e2f9e9812c9a4fd7aa870e4950893facdb8ce8c",
+      "width": 2048,
+      "height": 440,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-control-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1689,
+      "sha256": "e6c3cbadf024f84cc561d7ce71962d399d35fcc771f0d63d7f51627d7ed6c6de",
+      "width": 1077.8,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-control-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1689,
+      "sha256": "168cdac2662c97c4dd1114cae880828e420ee2f198a7c4458ff0bddfa818afd2",
+      "width": 1077.8,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-cut-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1354,
+      "sha256": "b60164dd0a9e20067656a10d155af6e70af0a544dae000eedf4b9c1dd47cc1d3",
+      "width": 876.8,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-cut-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1354,
+      "sha256": "fb654100f4050846ca40e4ce46efa7c19327ce2fd6b296cb82ec38a988242e9a",
+      "width": 876.8,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-engine-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1783,
+      "sha256": "5d18f6b676920123f46ba1a89040781f8c7dc68ed1a9af61b1cff3d32d5439f4",
+      "width": 1042.8,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-engine-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1783,
+      "sha256": "aa79cce3cd03ca3a241eb335121fed143e49f991f95feffd46d784818f33e5ab",
+      "width": 1042.8,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-hub-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1560,
+      "sha256": "556c1b625adb76e5939396942051f8a11c73899cce23ad4c843a02a01d0e5062",
+      "width": 899.2,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-hub-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1560,
+      "sha256": "8a28b0455560de8947e6213fa7f1005cf408cc2927d986c4f2b8dab3f7f9723f",
+      "width": 899.2,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-terminal-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1648,
+      "sha256": "a1d5722086e404d7a266b1a119159e38d6a8adffc1f1017b24d1d93564394775",
+      "width": 1148.7,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-terminal-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1648,
+      "sha256": "fe16341aa411f2508076e0c98cb3f2f699379a35f848be580bba8b083fbded62",
+      "width": 1148.7,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-vr-favicon-32.svg",
+      "type": "svg",
+      "bytes": 1047,
+      "sha256": "8f07c788a113584cc4439afac1092f649544e2b4e79fa5b4c20c60c3592c1c6b",
+      "width": 32,
+      "height": 32,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-vr-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1713,
+      "sha256": "f8083b71d4d43f717d371a94bc82faf9fa4a6e29b6f1e7c0b88f1ccd95d772aa",
+      "width": 856.1,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-vr-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1713,
+      "sha256": "173a6ba2a6ef5e4b94dd14a2b01d8a6acbbc232c8b9a0056fbad091ecd881882",
+      "width": 856.1,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-vr-symbol-dark.svg",
+      "type": "svg",
+      "bytes": 943,
+      "sha256": "2c34abec21bf1801f459de4aef1297ca1e8a250134c971211a862dba7cccf756",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaos-vr-symbol-light.svg",
+      "type": "svg",
+      "bytes": 944,
+      "sha256": "c9b3e52220b64bf2289b1e19e8adf4964c71336c3581a70afe6ec9af8b8749cf",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaoscontrol-symbol.svg",
+      "type": "svg",
+      "bytes": 801,
+      "sha256": "84c137f055fa259f342c3cc02106783004884f9ca0f5a047b39fbba1a125b419",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaoscut-symbol.svg",
+      "type": "svg",
+      "bytes": 753,
+      "sha256": "7a419d5d9763b7a8f38a6a691115040604ef15866bde7bb3f9d412b38c7d8196",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaoshub-symbol.svg",
+      "type": "svg",
+      "bytes": 1040,
+      "sha256": "838ccb04783142b9bbb39ff353e425d862be281f4113fa82f386f6b50fde3efb",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaosterminal-symbol-dark.svg",
+      "type": "svg",
+      "bytes": 895,
+      "sha256": "64d22b00b209f44e08cf90153c29d36e4467b49b962c389a8cb2968077418b66",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaosterminal-symbol-light.svg",
+      "type": "svg",
+      "bytes": 748,
+      "sha256": "7026db3266d472d6c050f5c043c6b2f84bf3230dd9f937130a970e7cd08bd3cb",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaosterminal-symbol.svg",
+      "type": "svg",
+      "bytes": 748,
+      "sha256": "7026db3266d472d6c050f5c043c6b2f84bf3230dd9f937130a970e7cd08bd3cb",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "chaosvr-symbol.svg",
+      "type": "svg",
+      "bytes": 1030,
+      "sha256": "e0739fbefc7fbcff7597e1ac1a529c07cfee83371cd924f4b93d0443f6e2d7ce",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/CaliberDisplay-Bold.ttf",
+      "type": "ttf",
+      "bytes": 8076,
+      "sha256": "d2bb192e105cab655f994dc8d05ffd6c05692679c4cf8ea3a56c7c1ff9d10103",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/CaliberDisplay-Bold.woff2",
+      "type": "woff2",
+      "bytes": 3504,
+      "sha256": "d3b3cecc85144a915fd491552df144804591939157b4354d8febcc92c3b3ce31",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/CaliberDisplay-SemiBold.ttf",
+      "type": "ttf",
+      "bytes": 8152,
+      "sha256": "c7505163ccbb416bfc1d366fe00483146a7d4f8127d4315f1409f775fc848871",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/CaliberDisplay-SemiBold.woff2",
+      "type": "woff2",
+      "bytes": 3480,
+      "sha256": "83b6920ba5acbdad10f682b60ff8e4a8c27f4c7cea34f96962f5195db43547ec",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/CaliberText-Medium.ttf",
+      "type": "ttf",
+      "bytes": 9404,
+      "sha256": "e6764964dd36e892f7decf14a3fcdc3b09761014796e950bb8c7bd76226e63d6",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/CaliberText-Medium.woff2",
+      "type": "woff2",
+      "bytes": 3952,
+      "sha256": "17bac170c7a0a3197c4520844452e5ae56e72536401a2b5cd0e386385f67b350",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/CaliberText-Regular.ttf",
+      "type": "ttf",
+      "bytes": 10464,
+      "sha256": "a090ddf5f2051a67bf31ba1a3b27a580e80c64980e3b3d00f3855a20ad346891",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/CaliberText-Regular.woff2",
+      "type": "woff2",
+      "bytes": 4832,
+      "sha256": "6f0f5df375a4bb02c858ca0442a0f302f4a0cb47788824372b03003c928bdbe5",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/caliber-duo-font-manifest.json",
+      "type": "json",
+      "bytes": 3650,
+      "sha256": "eff1aaecb80fc4512b280a4dde1d95388354cdd29b881e6ea79ea3624113a759",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "fonts/caliber-duo.css",
+      "type": "css",
+      "bytes": 1237,
+      "sha256": "a105916d9802824f297cebd7f63131385969975e3d5e955c2b137479acac2d23",
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "hero-dark.gif",
+      "type": "gif",
+      "bytes": 310736,
+      "sha256": "acfc0bea8c9fbda157406f78c493b1bf8d5548cca3f01586f058d7a68830ef46",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "hero-dark.png",
+      "type": "png",
+      "bytes": 32409,
+      "sha256": "9afed946a82ad20f33593a030b12651bed8fff9c1897456b396855adba82b64a",
+      "width": 1280,
+      "height": 360,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "hero-light.gif",
+      "type": "gif",
+      "bytes": 291728,
+      "sha256": "495c54240ee2d8ad364de6a7a49fc7824511c384d95d96bc4eb98031833d65c2",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "hero-light.png",
+      "type": "png",
+      "bytes": 31864,
+      "sha256": "ab6e6922160d7a0a1b7b275d307f553d9644bdf9a04cb9d44972bf679985e522",
+      "width": 1280,
+      "height": 360,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/automatest-hq-dot-github/hero-dark.gif",
+      "type": "gif",
+      "bytes": 562206,
+      "sha256": "a40cc659b2de1299b092c77e9fecdb287524557a545c3e6b3c8cbd2514a30bf9",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/automatest-hq-dot-github/hero-light.gif",
+      "type": "gif",
+      "bytes": 525200,
+      "sha256": "360f4d3005536482ee8a283fad4c12749f5a900a41abbb98c5d830724424205b",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/automatest-shop-demo/hero-dark.gif",
+      "type": "gif",
+      "bytes": 684943,
+      "sha256": "02e1506f560ea81fb384a2f965e356c8755fba93138ffa4ec81d38de7a2e2853",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/automatest-shop-demo/hero-light.gif",
+      "type": "gif",
+      "bytes": 582385,
+      "sha256": "07d8c1f3e34b7b321addb66b08b7571dff1af3fd75753986234336b82f0052a2",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-control/hero-dark.gif",
+      "type": "gif",
+      "bytes": 1131342,
+      "sha256": "6995079104c0f3b2739fee1c0372fa8f933b5f2b0f3e522915334a88f8589e5d",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-control/hero-light.gif",
+      "type": "gif",
+      "bytes": 1054491,
+      "sha256": "6789cac612c02d7d4f059ed40752d9d0467ba420c925d570aaa9e6467ac6e094",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-cut/hero-dark.gif",
+      "type": "gif",
+      "bytes": 719712,
+      "sha256": "dc0fdad7f5b267113a7ed9518033ac7a88920dd119cded91dd242e85a8fd145c",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-cut/hero-light.gif",
+      "type": "gif",
+      "bytes": 626012,
+      "sha256": "05466a8b7ff7a77e948ea6dae90a0be8d851ce4b102d088f120c5450f700d125",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-engine/hero-dark.gif",
+      "type": "gif",
+      "bytes": 769958,
+      "sha256": "fbb6d7888ec259a40fa273983b620f45a14f62afa1c5ed6b4ea00fc58d7afc11",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-engine/hero-light.gif",
+      "type": "gif",
+      "bytes": 709858,
+      "sha256": "5f2f426e2608c27b5c58297d0b63bd643d8d9f8d5590691180e94c8f4ee0ba4a",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-terminal/hero-dark.gif",
+      "type": "gif",
+      "bytes": 1152785,
+      "sha256": "00831b97de04f56c4077b8419dfabbb385808fc70ccf0a7d0c7fa5dff9a00561",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-terminal/hero-light.gif",
+      "type": "gif",
+      "bytes": 1041903,
+      "sha256": "ff0682dc298d201ec5268e46d043419243b801f6052682f1fc909085cc41ab2e",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-vr/hero-dark.gif",
+      "type": "gif",
+      "bytes": 1206090,
+      "sha256": "55cb97864f3bf6f2d4d514b2381d6cd2dacc58e4dbc93bfa545e86a53ff09e0b",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/chaos-vr/hero-light.gif",
+      "type": "gif",
+      "bytes": 1097108,
+      "sha256": "2a2f30327515dae18962e08eec579d4318d51ebf0e9784542520b8b8e7c9e0cf",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/shaft/hero-dark.gif",
+      "type": "gif",
+      "bytes": 719387,
+      "sha256": "de13c9c725fd5486243af4b286be03437cea46e41ebf3fc42ec7fc7cdf17d934",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/shaft/hero-light.gif",
+      "type": "gif",
+      "bytes": 628691,
+      "sha256": "b93587e2f5082413c8d8ba47fe9d2d24411359349042c2f1f49af2014c61d6e6",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/shafthq-dot-github/hero-dark.gif",
+      "type": "gif",
+      "bytes": 560111,
+      "sha256": "a773a3e495a9ad0bdc9c304f919f9d648fee7ce9b5e3d966f0a75527ff964375",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/shafthq-dot-github/hero-light.gif",
+      "type": "gif",
+      "bytes": 504593,
+      "sha256": "209f58b36f90a4eab33b95ec110cda8862bbf360c18ef4f52cbcebcbb98bd66e",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/shafthq.github.io/hero-dark.gif",
+      "type": "gif",
+      "bytes": 657299,
+      "sha256": "8043b803ddbea853649bc59bd7e3a73f8e7a19ce20af21de2f3facdb06cd6395",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/shafthq.github.io/hero-light.gif",
+      "type": "gif",
+      "bytes": 583542,
+      "sha256": "ee332ef7e2840bd2cd19af42cc8c0cf26db4be00387533b50e63b9c760b4890e",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1832,
+      "sha256": "9b4fcc9766c9c15789a9b8cb58097fdc2df99fc9556887ec12707c1a40b26022",
+      "width": 2400,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "lockup-light.svg",
+      "type": "svg",
+      "bytes": 1844,
+      "sha256": "d011560f1166684571ee78f039c58fba0198d89d4ad88499155e92892d2c5255",
+      "width": 2400,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "omg-favicon-32.svg",
+      "type": "svg",
+      "bytes": 441,
+      "sha256": "5c7dba2cf3d2238a94841749bcc56a58a3c07a45e787352c8eeb029557878d9c",
+      "width": 32,
+      "height": 32,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "omg-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1590,
+      "sha256": "4976cca7dafcbf836da5d7fe86f0d31be382c75d3a0fc4d00247025b5c6936e3",
+      "width": 1186.2,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "omg-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1590,
+      "sha256": "8087e25204a9e3657202865e68cec011c0acb8025a6862ddd6fb47ae4d2632b8",
+      "width": 1186.2,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "omg-symbol-primary.svg",
+      "type": "svg",
+      "bytes": 445,
+      "sha256": "e1bc8330efaa00b6a83c595c925949a3c41cb33f6ea92943d4e55b0e5d9fd545",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "shaft-lockup-dark.svg",
+      "type": "svg",
+      "bytes": 1433,
+      "sha256": "4f185e6d8ae594f1611780a99f75f8a5bb242be0937c19ef8163c5c60eec277f",
+      "width": 1077.8,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "shaft-lockup-light.svg",
+      "type": "svg",
+      "bytes": 1433,
+      "sha256": "16d5f67048f94b813ba0de93fbd79231a1bf57f6b14941f6c87cd5aa7dcddcc1",
+      "width": 1077.8,
+      "height": 240,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "shaft-symbol-dark.svg",
+      "type": "svg",
+      "bytes": 845,
+      "sha256": "f39be3654a525578c924409e54c8dd09117927bf55d11967f86e5fbdf077a3e9",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "shaft-symbol-light.svg",
+      "type": "svg",
+      "bytes": 800,
+      "sha256": "978472a2bb0e3fbf09c023ee52d304723c57093bd799180c31a94d08cf983d2a",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "sig-banner-480x96.png",
+      "type": "png",
+      "bytes": 11926,
+      "sha256": "79ef1c821825259c60fdeae8a1b2f13cb52a4393038ae09e67a2ccacc549c957",
+      "width": 480,
+      "height": 96,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "sig-banner-960x192.png",
+      "type": "png",
+      "bytes": 24521,
+      "sha256": "bd2d9ea21a9afa8a987be8880544479783b85f71d27e5495bf2f27e681b58e00",
+      "width": 960,
+      "height": 192,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "sig-mark-128.png",
+      "type": "png",
+      "bytes": 3756,
+      "sha256": "dc3425e7a87ed04195ffd4eeb9b94c898897807fb9795d964ec3c1da3008bd3c",
+      "width": 128,
+      "height": 128,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "sig-mark-64.png",
+      "type": "png",
+      "bytes": 1914,
+      "sha256": "c8ae1b5392bda4cf2a35fc1c49c7bed495025a46b77ef365f9b95ce075ba3a31",
+      "width": 64,
+      "height": 64,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "symbol-dark.svg",
+      "type": "svg",
+      "bytes": 1070,
+      "sha256": "d2015bc4c0a5d4dc66de01657831a9cffb17a5f04c32f897bd5a01322d703ec9",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "symbol-light.svg",
+      "type": "svg",
+      "bytes": 1001,
+      "sha256": "a5cd7db79472f4781043aab5979101dc3a25f60a018c6d87dd4ed421a1c945c9",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "symbol-primary.svg",
+      "type": "svg",
+      "bytes": 1043,
+      "sha256": "b748144fe5bb63a71afe6f8d0c178af3b25fbde7e6790b1783005fa8082b7a8f",
+      "width": 1024,
+      "height": 1024,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "wordmark-clean.png",
+      "type": "png",
+      "bytes": 25372,
+      "sha256": "bca3c74a3a7ffc8385d5dd632b19d400b46f11f915dbb18e74bcb5bf016c60da",
+      "width": 2048,
+      "height": 440,
+      "caliberV21Compliant": true
+    }
+  ]
+}

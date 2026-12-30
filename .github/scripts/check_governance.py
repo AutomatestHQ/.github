@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -60,8 +61,36 @@ REQUIRED_COMMUNITY_HEALTH_FILES = (
     ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/ISSUE_TEMPLATE/config.yml",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
-    ".github/ISSUE_TEMPLATE/feature_request.yml",
+    ".github/ISSUE_TEMPLATE/epic_feature.yml",
 )
+
+CANONICAL_CALIBER_PRODUCT_NAMES: tuple[str, ...] = (
+    "SHAFT Engine",
+    "Chaos Engine",
+    "Chaos Control",
+    "Chaos Terminal",
+    "Chaos Cut",
+    "Chaos VR",
+    "Chaos Hub",
+)
+_JOINED_CHAOS_PRODUCT_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:Chaos(?:Control|Terminal|VR|Hub|Engine|Cut)|ShaftEngine)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_BLOCK_SCALAR_HEADER_RE = re.compile(r"^([|>])([+-]?)([1-9]?)$")
+_YAML11_BOOL_TRAP = frozenset({"yes", "no", "on", "off", "y", "n"})
+_ISSUE_FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_ISSUE_FORM_TOP_KEYS = frozenset({"name", "description", "title", "labels", "assignees", "projects", "type", "body"})
+_ISSUE_FORM_ELEM_KEYS = frozenset({"type", "id", "attributes", "validations"})
+_ISSUE_FORM_ATTR_KEYS: dict[str, frozenset[str]] = {
+    "markdown": frozenset({"value"}),
+    "input": frozenset({"label", "description", "placeholder", "value"}),
+    "textarea": frozenset({"label", "description", "placeholder", "value", "render"}),
+    "dropdown": frozenset({"label", "description", "multiple", "default", "options"}),
+    "checkboxes": frozenset({"label", "description", "options"}),
+}
+_ISSUE_CONFIG_KEYS = frozenset({"blank_issues_enabled", "contact_links"})
+_CONTACT_LINK_KEYS = frozenset({"name", "url", "about"})
 
 FORBIDDEN_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("local home path", re.compile(r"(?:^|[\s'\"(])(?:/home/[A-Za-z0-9_.-]+|/Users/[A-Za-z0-9_.-]+)(?:/|\b)")),
@@ -544,8 +573,623 @@ def check_rulesets(root: Path, workflow_contexts: set[str], require_rulesets: bo
     return errors
 
 
+class _YamlParseError(ValueError):
+    """Raised when a YAML issue form or config file has invalid syntax."""
+
+
+def _parse_yaml_scalar(raw: str, lineno: int) -> Any:
+    val = raw.strip()
+    if not val:
+        return ""
+    if val[0] == '"':
+        if len(val) < 2 or val[-1] != '"':
+            raise _YamlParseError(f"line {lineno}: unterminated double-quoted string")
+        out: list[str] = []
+        i = 1
+        end = len(val) - 1
+        esc_map = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+        while i < end:
+            ch = val[i]
+            if ch == "\\":
+                if i + 1 >= end:
+                    raise _YamlParseError(f"line {lineno}: trailing escape in double-quoted string")
+                nxt = val[i + 1]
+                if nxt not in esc_map:
+                    raise _YamlParseError(f"line {lineno}: unsupported escape sequence '\\{nxt}' in double-quoted string")
+                out.append(esc_map[nxt])
+                i += 2
+            elif ch == '"':
+                raise _YamlParseError(f"line {lineno}: unescaped quote inside double-quoted string")
+            else:
+                out.append(ch)
+                i += 1
+        return "".join(out)
+    if val[0] == "'":
+        if len(val) < 2 or val[-1] != "'":
+            raise _YamlParseError(f"line {lineno}: unterminated single-quoted string")
+        out = []
+        i = 1
+        end = len(val) - 1
+        while i < end:
+            ch = val[i]
+            if ch == "'":
+                if i + 1 < end and val[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                raise _YamlParseError(f"line {lineno}: unescaped single quote inside single-quoted string")
+            out.append(ch)
+            i += 1
+        return "".join(out)
+    if val.startswith("{"):
+        raise _YamlParseError(f"line {lineno}: flow mappings are not supported in GitHub issue forms")
+    if val.startswith("["):
+        if not val.endswith("]"):
+            raise _YamlParseError(f"line {lineno}: unterminated flow list")
+        inner = val[1:-1].strip()
+        if not inner:
+            return []
+        items: list[Any] = []
+        cur: list[str] = []
+        in_sq = False
+        in_dq = False
+        i = 0
+        while i < len(inner):
+            ch = inner[i]
+            if in_sq:
+                cur.append(ch)
+                if ch == "'":
+                    if i + 1 < len(inner) and inner[i + 1] == "'":
+                        cur.append("'")
+                        i += 2
+                        continue
+                    in_sq = False
+            elif in_dq:
+                cur.append(ch)
+                if ch == "\\" and i + 1 < len(inner):
+                    cur.append(inner[i + 1])
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_dq = False
+            else:
+                if ch == "'":
+                    in_sq = True
+                    cur.append(ch)
+                elif ch == '"':
+                    in_dq = True
+                    cur.append(ch)
+                elif ch in ("[", "]", "{", "}"):
+                    raise _YamlParseError(f"line {lineno}: nested flow collection is not supported")
+                elif ch == ",":
+                    tok = "".join(cur).strip()
+                    if not tok:
+                        raise _YamlParseError(f"line {lineno}: empty item in flow list")
+                    items.append(_parse_yaml_scalar(tok, lineno))
+                    cur = []
+                else:
+                    cur.append(ch)
+            i += 1
+        if in_sq or in_dq:
+            raise _YamlParseError(f"line {lineno}: unterminated quote in flow list")
+        tok = "".join(cur).strip()
+        if not tok:
+            raise _YamlParseError(f"line {lineno}: trailing comma in flow list")
+        items.append(_parse_yaml_scalar(tok, lineno))
+        return items
+    if re.search(r":(?:\s|$)", val):
+        raise _YamlParseError(f"line {lineno}: unquoted ':' in plain scalar (quote the string for GitHub YAML compatibility)")
+    low = val.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in _YAML11_BOOL_TRAP:
+        raise _YamlParseError(f"line {lineno}: unquoted YAML 1.1 boolean literal {val!r} (use true/false or quote string)")
+    if low in ("null", "~"):
+        return None
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)", val):
+        return int(val)
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", val):
+        return float(val)
+    return val
+
+
+def _split_yaml_kv(text: str, lineno: int) -> tuple[str, str] | None:
+    """Split a YAML mapping entry `key: value` outside quotes, or return None if not a mapping."""
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                in_sq = False
+        elif in_dq:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+        else:
+            if ch == "'":
+                in_sq = True
+            elif ch == '"':
+                in_dq = True
+            elif ch == ":" and (i + 1 == n or text[i + 1].isspace()):
+                key = text[:i].strip()
+                if not key:
+                    raise _YamlParseError(f"line {lineno}: empty mapping key")
+                if key[0] in ("'", '"'):
+                    key_val = _parse_yaml_scalar(key, lineno)
+                    if not isinstance(key_val, str) or not key_val:
+                        raise _YamlParseError(f"line {lineno}: invalid quoted mapping key")
+                    key = key_val
+                return key, text[i + 1 :].strip()
+        i += 1
+    if in_sq or in_dq:
+        raise _YamlParseError(f"line {lineno}: unterminated quote")
+    return None
+
+
+def _parse_yaml_strict(text: str, label: str) -> Any:
+    """Strict stdlib YAML subset parser for GitHub Issue Forms and config.yml."""
+    raw_lines = text.splitlines()
+    n = len(raw_lines)
+
+    def _check_no_leading_tabs(idx: int) -> None:
+        raw = raw_lines[idx]
+        lead_len = len(raw) - len(raw.lstrip(" \t"))
+        if "\t" in raw[:lead_len]:
+            raise _YamlParseError(f"{label}:{idx + 1}: tab indentation is invalid in YAML")
+
+    def next_content(idx: int) -> int:
+        while idx < n:
+            _check_no_leading_tabs(idx)
+            code, _ = _split_yaml_comment(raw_lines[idx])
+            if code.strip():
+                return idx
+            idx += 1
+        return n
+
+    def line_info(idx: int) -> tuple[int, str, int]:
+        _check_no_leading_tabs(idx)
+        code, _ = _split_yaml_comment(raw_lines[idx])
+        stripped = code.strip()
+        indent = len(code) - len(code.lstrip(" "))
+        return indent, stripped, idx + 1
+
+    def parse_block_scalar(idx: int, parent_indent: int, header: str) -> tuple[str, int]:
+        m_hdr = _BLOCK_SCALAR_HEADER_RE.match(header)
+        if not m_hdr:
+            raise _YamlParseError(f"{label}:{idx}: invalid block scalar header {header!r}")
+        style, chomp, ind_digit = m_hdr.groups()
+        explicit_indent = (parent_indent + int(ind_digit)) if ind_digit else None
+        collected: list[tuple[int | None, str]] = []
+        block_indent: int | None = explicit_indent
+        i = idx
+        while i < n:
+            raw = raw_lines[i]
+            if not raw.strip():
+                collected.append((None, ""))
+                i += 1
+                continue
+            ind = len(raw) - len(raw.lstrip(" "))
+            if ind <= parent_indent:
+                break
+            if block_indent is None:
+                block_indent = ind
+            elif ind < block_indent:
+                raise _YamlParseError(f"{label}:{i + 1}: invalid dedent inside block scalar")
+            collected.append((ind, raw[block_indent:]))
+            i += 1
+        trailing_blanks = 0
+        while collected and collected[-1][0] is None:
+            collected.pop()
+            trailing_blanks += 1
+        if style == "|":
+            body = "\n".join(text_part for _, text_part in collected)
+        else:
+            parts: list[str] = []
+            for ind, text_part in collected:
+                if ind is None:
+                    parts.append("\n")
+                elif parts and not parts[-1].endswith("\n"):
+                    parts.append(" " + text_part)
+                else:
+                    parts.append(text_part)
+            body = "".join(parts)
+        if chomp == "-":
+            return body, i
+        if chomp == "+":
+            return body + ("\n" * (trailing_blanks + (1 if collected else 0))), i
+        return (body + "\n") if collected else "", i
+
+    def parse_node(idx: int, expected_indent: int) -> tuple[Any, int]:
+        idx = next_content(idx)
+        if idx >= n:
+            raise _YamlParseError(f"{label}: unexpected end of YAML document")
+        indent, stripped, lineno = line_info(idx)
+        if indent != expected_indent:
+            raise _YamlParseError(f"{label}:{lineno}: unexpected indentation {indent} (expected {expected_indent})")
+        if stripped == "-" or stripped.startswith("- "):
+            return parse_seq(idx, expected_indent)
+        return parse_map(idx, expected_indent)
+
+    def parse_seq(idx: int, seq_indent: int) -> tuple[list[Any], int]:
+        items: list[Any] = []
+        i = idx
+        while True:
+            i = next_content(i)
+            if i >= n:
+                break
+            indent, stripped, lineno = line_info(i)
+            if indent < seq_indent:
+                break
+            if indent > seq_indent:
+                raise _YamlParseError(f"{label}:{lineno}: unexpected indentation in sequence")
+            if not (stripped == "-" or stripped.startswith("- ")):
+                break
+            after_dash = stripped[1:]
+            lead_after_dash = len(after_dash) - len(after_dash.lstrip(" "))
+            rest = after_dash.strip()
+            if not rest:
+                nxt = next_content(i + 1)
+                if nxt >= n:
+                    items.append(None)
+                    i = nxt
+                    continue
+                nxt_ind, _, _ = line_info(nxt)
+                if nxt_ind <= seq_indent:
+                    items.append(None)
+                    i = nxt
+                    continue
+                val, i = parse_node(nxt, nxt_ind)
+                items.append(val)
+                continue
+            kv = _split_yaml_kv(rest, lineno)
+            if kv is not None:
+                item_indent = seq_indent + 1 + lead_after_dash
+                item_map, i = parse_map_entry(i, item_indent, kv[0], kv[1], lineno, {})
+                while True:
+                    i = next_content(i)
+                    if i >= n:
+                        break
+                    c_ind, c_str, c_ln = line_info(i)
+                    if c_ind < item_indent:
+                        break
+                    if c_ind > item_indent:
+                        raise _YamlParseError(f"{label}:{c_ln}: unexpected indentation in sequence mapping item")
+                    c_kv = _split_yaml_kv(c_str, c_ln)
+                    if c_kv is None:
+                        raise _YamlParseError(f"{label}:{c_ln}: expected mapping entry inside sequence item")
+                    item_map, i = parse_map_entry(i, item_indent, c_kv[0], c_kv[1], c_ln, item_map)
+                items.append(item_map)
+            else:
+                if _BLOCK_SCALAR_HEADER_RE.match(rest):
+                    val, i = parse_block_scalar(i + 1, seq_indent, rest)
+                    items.append(val)
+                else:
+                    items.append(_parse_yaml_scalar(rest, lineno))
+                    i += 1
+        return items, i
+
+    def parse_map_entry(
+        idx: int,
+        map_indent: int,
+        key: str,
+        rhs: str,
+        lineno: int,
+        mapping: dict[str, Any],
+    ) -> tuple[dict[str, Any], int]:
+        if key in mapping:
+            raise _YamlParseError(f"{label}:{lineno}: duplicate mapping key {key!r}")
+        if _BLOCK_SCALAR_HEADER_RE.match(rhs):
+            val, nxt = parse_block_scalar(idx + 1, map_indent, rhs)
+            mapping[key] = val
+            return mapping, nxt
+        if rhs:
+            mapping[key] = _parse_yaml_scalar(rhs, lineno)
+            return mapping, idx + 1
+        nxt = next_content(idx + 1)
+        if nxt >= n:
+            mapping[key] = None
+            return mapping, nxt
+        nxt_ind, nxt_str, _ = line_info(nxt)
+        if nxt_ind < map_indent or (nxt_ind == map_indent and not (nxt_str == "-" or nxt_str.startswith("- "))):
+            mapping[key] = None
+            return mapping, nxt
+        val, after = parse_node(nxt, nxt_ind)
+        mapping[key] = val
+        return mapping, after
+
+    def parse_map(idx: int, map_indent: int) -> tuple[dict[str, Any], int]:
+        mapping: dict[str, Any] = {}
+        i = idx
+        while True:
+            i = next_content(i)
+            if i >= n:
+                break
+            indent, stripped, lineno = line_info(i)
+            if indent < map_indent:
+                break
+            if indent > map_indent:
+                raise _YamlParseError(f"{label}:{lineno}: unexpected indentation in mapping")
+            if stripped == "-" or stripped.startswith("- "):
+                raise _YamlParseError(f"{label}:{lineno}: unexpected sequence item inside mapping")
+            kv = _split_yaml_kv(stripped, lineno)
+            if kv is None:
+                raise _YamlParseError(f"{label}:{lineno}: invalid mapping line {stripped!r}")
+            mapping, i = parse_map_entry(i, map_indent, kv[0], kv[1], lineno, mapping)
+        return mapping, i
+
+    start = next_content(0)
+    if start >= n:
+        raise _YamlParseError(f"{label}: empty YAML document")
+    start_ind, start_str, start_ln = line_info(start)
+    if start_ind == 0 and start_str == "---":
+        start = next_content(start + 1)
+        if start >= n:
+            raise _YamlParseError(f"{label}: empty YAML document after '---'")
+        start_ind, start_str, start_ln = line_info(start)
+    if start_ind != 0:
+        raise _YamlParseError(f"{label}:{start_ln}: top-level YAML must start at column 0")
+    doc, end_idx = parse_node(start, 0)
+    rem = next_content(end_idx)
+    if rem < n:
+        _, _, rem_ln = line_info(rem)
+        raise _YamlParseError(f"{label}:{rem_ln}: unexpected trailing content in YAML document")
+    return doc
+
+
+def _scan_joined_chaos_names(text: str, label: str, errors: list[str]) -> None:
+    seen: set[str] = set()
+    for m in _JOINED_CHAOS_PRODUCT_RE.finditer(text):
+        bad = m.group(0)
+        if bad not in seen:
+            seen.add(bad)
+            errors.append(f"{label}: non-canonical joined Chaos product name {bad!r} (use Space-Separated Title Case)")
+
+
+def validate_issue_config(text: str, label: str) -> list[str]:
+    errors: list[str] = []
+    _scan_leaks(text, label, errors)
+    _scan_joined_chaos_names(text, label, errors)
+    try:
+        data = _parse_yaml_strict(text, label)
+    except _YamlParseError as exc:
+        return errors + [str(exc)]
+    if not isinstance(data, dict):
+        return errors + [f"{label}: root must be a YAML mapping"]
+    unknown = sorted(set(data.keys()) - _ISSUE_CONFIG_KEYS)
+    if unknown:
+        errors.append(f"{label}: unsupported config.yml top-level keys {unknown}")
+    if "blank_issues_enabled" in data and not isinstance(data["blank_issues_enabled"], bool):
+        errors.append(f"{label}: 'blank_issues_enabled' must be a boolean")
+    links = data.get("contact_links")
+    if not isinstance(links, list) or not links:
+        errors.append(f"{label}: 'contact_links' must be a non-empty list")
+        return errors
+    has_docs = False
+    has_security = False
+    for idx, link in enumerate(links):
+        if not isinstance(link, dict):
+            errors.append(f"{label}: contact_links[{idx}] must be a mapping")
+            continue
+        extra_keys = sorted(set(link.keys()) - _CONTACT_LINK_KEYS)
+        if extra_keys:
+            errors.append(f"{label}: contact_links[{idx}] has unsupported keys {extra_keys}")
+        for req in ("name", "url", "about"):
+            val = link.get(req)
+            if not isinstance(val, str) or not val.strip():
+                errors.append(f"{label}: contact_links[{idx}].{req} must be a non-empty string")
+        url = link.get("url")
+        if isinstance(url, str):
+            parsed = urllib.parse.urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme != "https" or not host:
+                errors.append(f"{label}: contact_links[{idx}].url must use https://")
+            else:
+                if host == "docs.automatest.org":
+                    has_docs = True
+                if host == "github.com" and parsed.path == "/AutomatestHQ/.github/blob/main/SECURITY.md":
+                    has_security = True
+    if not has_docs:
+        errors.append(f"{label}: contact_links must include a link to docs.automatest.org")
+    if not has_security:
+        errors.append(f"{label}: contact_links must include a link to SECURITY.md")
+    return errors
+
+
+def validate_issue_form(text: str, label: str) -> list[str]:
+    errors: list[str] = []
+    _scan_leaks(text, label, errors)
+    _scan_joined_chaos_names(text, label, errors)
+    try:
+        data = _parse_yaml_strict(text, label)
+    except _YamlParseError as exc:
+        return errors + [str(exc)]
+    if not isinstance(data, dict):
+        return errors + [f"{label}: root must be a YAML mapping"]
+
+    unknown_top = sorted(set(data.keys()) - _ISSUE_FORM_TOP_KEYS)
+    if unknown_top:
+        errors.append(f"{label}: unsupported GitHub Issue Form top-level keys {unknown_top}")
+
+    for req_str in ("name", "description"):
+        val = data.get(req_str)
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"{label}: missing or empty required string '{req_str}'")
+
+    if "title" in data and (not isinstance(data["title"], str) or not data["title"].strip()):
+        errors.append(f"{label}: 'title' must be a non-empty string when provided")
+
+    if "type" in data and (not isinstance(data["type"], str) or not data["type"].strip()):
+        errors.append(f"{label}: 'type' must be a non-empty string when provided")
+
+    for str_or_list_key in ("labels", "assignees", "projects"):
+        if str_or_list_key in data:
+            val = data[str_or_list_key]
+            if isinstance(val, str):
+                if not val.strip():
+                    errors.append(f"{label}: '{str_or_list_key}' string must be non-empty")
+            elif isinstance(val, list):
+                if not val or not all(isinstance(x, str) and x.strip() for x in val):
+                    errors.append(f"{label}: '{str_or_list_key}' list must contain non-empty strings")
+            else:
+                errors.append(f"{label}: '{str_or_list_key}' must be a string or list of strings")
+
+    body = data.get("body")
+    if not isinstance(body, list) or not body:
+        return errors + [f"{label}: 'body' must be a non-empty list of form elements"]
+
+    seen_ids: set[str] = set()
+    fields_by_id: dict[str, dict[str, Any]] = {}
+    for idx, elem in enumerate(body):
+        if not isinstance(elem, dict):
+            errors.append(f"{label}: body[{idx}] must be a mapping")
+            continue
+        extra_e = sorted(set(elem.keys()) - _ISSUE_FORM_ELEM_KEYS)
+        if extra_e:
+            errors.append(f"{label}: body[{idx}] has unsupported keys {extra_e}")
+        etype = elem.get("type")
+        if not isinstance(etype, str) or etype not in _ISSUE_FORM_ATTR_KEYS:
+            errors.append(f"{label}: body[{idx}].type invalid ({etype!r})")
+            continue
+
+        attrs = elem.get("attributes")
+        if not isinstance(attrs, dict):
+            errors.append(f"{label}: body[{idx}].attributes must be a mapping")
+            continue
+        extra_a = sorted(set(attrs.keys()) - _ISSUE_FORM_ATTR_KEYS[etype])
+        if extra_a:
+            errors.append(f"{label}: body[{idx}].attributes has unsupported keys for {etype!r}: {extra_a}")
+
+        eid = elem.get("id")
+        if etype == "markdown":
+            if eid is not None:
+                errors.append(f"{label}: body[{idx}] markdown element must not declare 'id'")
+        else:
+            if not isinstance(eid, str) or not _ISSUE_FORM_ID_RE.match(eid):
+                errors.append(f"{label}: body[{idx}] ({etype}) requires valid alphanumeric/underscore/dash 'id'")
+            elif eid in seen_ids:
+                errors.append(f"{label}: duplicate form element id {eid!r}")
+            else:
+                seen_ids.add(eid)
+                fields_by_id[eid] = elem
+
+        vals = elem.get("validations")
+        if vals is not None:
+            if etype in ("markdown", "checkboxes"):
+                errors.append(f"{label}: body[{idx}] ({etype}) must not declare 'validations'")
+            elif not isinstance(vals, dict):
+                errors.append(f"{label}: body[{idx}].validations must be a mapping")
+            else:
+                bad_v = sorted(set(vals.keys()) - {"required"})
+                if bad_v:
+                    errors.append(f"{label}: body[{idx}].validations has unsupported keys {bad_v}")
+                if "required" in vals and not isinstance(vals["required"], bool):
+                    errors.append(f"{label}: body[{idx}].validations.required must be a boolean")
+
+        if etype == "markdown":
+            if not isinstance(attrs.get("value"), str) or not attrs["value"].strip():
+                errors.append(f"{label}: body[{idx}] markdown element requires non-empty attributes.value")
+        else:
+            if not isinstance(attrs.get("label"), str) or not attrs["label"].strip():
+                errors.append(f"{label}: body[{idx}] ({etype}) requires non-empty attributes.label")
+            for opt_str in ("description", "placeholder", "value", "render"):
+                if opt_str in attrs and not isinstance(attrs[opt_str], str):
+                    errors.append(f"{label}: body[{idx}].attributes.{opt_str} must be a string")
+            if etype == "dropdown":
+                opts = attrs.get("options")
+                if not isinstance(opts, list) or len(opts) < 2 or not all(isinstance(o, str) and o.strip() for o in opts):
+                    errors.append(f"{label}: body[{idx}] dropdown requires attributes.options with at least 2 non-empty strings")
+                elif len(set(opts)) != len(opts):
+                    errors.append(f"{label}: body[{idx}] dropdown has duplicate options")
+                if "multiple" in attrs and not isinstance(attrs["multiple"], bool):
+                    errors.append(f"{label}: body[{idx}] dropdown attributes.multiple must be a boolean")
+                if "default" in attrs:
+                    dval = attrs["default"]
+                    if isinstance(dval, bool) or not isinstance(dval, int) or not isinstance(opts, list) or dval < 0 or dval >= len(opts):
+                        errors.append(f"{label}: body[{idx}] dropdown attributes.default out of range")
+            elif etype == "checkboxes":
+                opts = attrs.get("options")
+                if not isinstance(opts, list) or not opts:
+                    errors.append(f"{label}: body[{idx}] checkboxes requires non-empty attributes.options list")
+                else:
+                    for cidx, copt in enumerate(opts):
+                        if not isinstance(copt, dict):
+                            errors.append(f"{label}: body[{idx}].attributes.options[{cidx}] must be a mapping")
+                            continue
+                        extra_c = sorted(set(copt.keys()) - {"label", "required"})
+                        if extra_c:
+                            errors.append(f"{label}: body[{idx}].attributes.options[{cidx}] unsupported keys {extra_c}")
+                        if not isinstance(copt.get("label"), str) or not copt["label"].strip():
+                            errors.append(f"{label}: body[{idx}].attributes.options[{cidx}] requires non-empty label")
+                        if "required" in copt and not isinstance(copt["required"], bool):
+                            errors.append(f"{label}: body[{idx}].attributes.options[{cidx}].required must be a boolean")
+
+    # Org-wide Caliber v2.1 & Anti-Contract-Theater field contract.
+    prod_field = fields_by_id.get("product")
+    if not prod_field or prod_field.get("type") != "dropdown":
+        errors.append(f"{label}: missing required 'product' dropdown with canonical Space-Separated Title Case product names")
+    else:
+        prod_opts = prod_field.get("attributes", {}).get("options", [])
+        if isinstance(prod_opts, list):
+            for pname in CANONICAL_CALIBER_PRODUCT_NAMES:
+                if pname not in prod_opts:
+                    errors.append(f"{label}: product dropdown missing canonical product name {pname!r}")
+        if not (isinstance(prod_field.get("validations"), dict) and prod_field["validations"].get("required") is True):
+            errors.append(f"{label}: 'product' dropdown must set validations.required: true")
+
+    targets_field = fields_by_id.get("file_targets")
+    if not targets_field or not (isinstance(targets_field.get("validations"), dict) and targets_field["validations"].get("required") is True):
+        errors.append(f"{label}: missing required 'file_targets' field capturing exact files/surfaces")
+
+    caliber_field = fields_by_id.get("caliber_surface") or fields_by_id.get("caliber_requirements")
+    if not caliber_field or not (isinstance(caliber_field.get("validations"), dict) and caliber_field["validations"].get("required") is True):
+        errors.append(f"{label}: missing required Caliber v2.1 field ('caliber_surface' or 'caliber_requirements')")
+    elif "caliber v2.1" not in json.dumps(caliber_field).lower():
+        errors.append(f"{label}: Caliber field must explicitly reference 'Caliber v2.1'")
+
+    e2e_field = fields_by_id.get("e2e_acceptance") or fields_by_id.get("expected_actual")
+    if not e2e_field or not (isinstance(e2e_field.get("validations"), dict) and e2e_field["validations"].get("required") is True):
+        errors.append(f"{label}: missing required real E2E acceptance/regression field ('e2e_acceptance' or 'expected_actual')")
+    elif "e2e" not in json.dumps(e2e_field).lower():
+        errors.append(f"{label}: real E2E field must explicitly reference 'E2E'")
+
+    return errors
+
+
+def validate_pr_template(text: str, label: str = ".github/PULL_REQUEST_TEMPLATE.md") -> list[str]:
+    errors: list[str] = []
+    _scan_leaks(text, label, errors)
+    _scan_joined_chaos_names(text, label, errors)
+    visible = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    low = visible.lower()
+    if "anti-contract-theater" not in low or "e2e" not in low:
+        errors.append(f"{label}: must include anti-contract-theater & E2E verification checklist")
+    if "no secrets" not in low:
+        errors.append(f"{label}: must include a no-secrets hygiene check")
+    if "--merge" not in low:
+        errors.append(f"{label}: must include `--merge` compatibility verification")
+    if "closing verb" not in low or ("unrelated" not in low and "non-closing" not in low):
+        errors.append(f"{label}: must guard against accidental closing verbs near unrelated/non-closing issues")
+    if "caliber v2.1" not in low:
+        errors.append(f"{label}: must include Caliber v2.1 compliance verification")
+    for pname in CANONICAL_CALIBER_PRODUCT_NAMES:
+        if pname not in visible:
+            errors.append(f"{label}: must list canonical Space-Separated Title Case product name {pname!r}")
+    return errors
+
+
 def check_community_health(root: Path, required_files: tuple[str, ...] = REQUIRED_COMMUNITY_HEALTH_FILES) -> list[str]:
     errors: list[str] = []
+    checked_templates: set[str] = set()
     for rel in required_files:
         text, err = _read_contained_text(root / rel, root, rel)
         if err or text is None:
@@ -568,18 +1212,32 @@ def check_community_health(root: Path, required_files: tuple[str, ...] = REQUIRE
             if "docs.automatest.org" not in text or "SECURITY.md" not in text:
                 errors.append("SUPPORT.md: must reference docs.automatest.org and SECURITY.md")
         elif rel == ".github/PULL_REQUEST_TEMPLATE.md":
-            low = text.lower()
-            if "anti-contract-theater" not in low or "e2e" not in low:
-                errors.append(".github/PULL_REQUEST_TEMPLATE.md: must include anti-contract-theater & E2E verification checklist")
-            if "no secrets" not in low:
-                errors.append(".github/PULL_REQUEST_TEMPLATE.md: must include a no-secrets hygiene check")
+            errors.extend(validate_pr_template(text, rel))
         elif rel == ".github/ISSUE_TEMPLATE/config.yml":
-            if "contact_links:" not in text or "SECURITY.md" not in text:
-                errors.append(".github/ISSUE_TEMPLATE/config.yml: must define contact_links pointing to SECURITY.md")
-        elif rel.startswith(".github/ISSUE_TEMPLATE/") and rel.endswith(".yml"):
-            for req_key in ("name:", "description:", "body:"):
-                if not re.search(rf"^{re.escape(req_key)}", text, re.MULTILINE):
-                    errors.append(f"{rel}: missing required GitHub issue form key '{req_key}'")
+            checked_templates.add(rel)
+            errors.extend(validate_issue_config(text, rel))
+        elif rel.startswith(".github/ISSUE_TEMPLATE/") and rel.endswith((".yml", ".yaml")):
+            checked_templates.add(rel)
+            errors.extend(validate_issue_form(text, rel))
+
+    # Also validate any additional YAML files present in .github/ISSUE_TEMPLATE/ (fail closed on unvalidated forms).
+    tpl_dir = root / ".github" / "ISSUE_TEMPLATE"
+    if not _has_parent_symlink(tpl_dir, root) and tpl_dir.is_dir():
+        for extra in sorted(tpl_dir.iterdir(), key=lambda p: p.name):
+            rel = f".github/ISSUE_TEMPLATE/{extra.name}"
+            if rel in checked_templates:
+                continue
+            if extra.is_symlink():
+                errors.append(f"{rel}: symlink is not allowed")
+                continue
+            if extra.suffix.lower() in {".yml", ".yaml"}:
+                text, err = _read_contained_text(extra, root, rel)
+                if err or text is None:
+                    errors.append(err or f"{rel}: unreadable")
+                    continue
+                errors.extend(validate_issue_form(text, rel))
+            elif extra.suffix.lower() == ".md":
+                errors.append(f"{rel}: legacy Markdown issue template forbidden (use structured GitHub YAML Issue Forms)")
     return errors
 
 

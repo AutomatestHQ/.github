@@ -7,36 +7,86 @@ body:
       value: |
         Please check existing issues and [docs.automatest.org](https://docs.automatest.org/) first.
         For security vulnerabilities, **do not open a public issue** — see our [Security Policy](https://github.com/AutomatestHQ/.github/blob/main/SECURITY.md).
+  - type: dropdown
+    id: product
+    attributes:
+      label: Affected Product / Surface
+      description: Select the AutomatestHQ product or surface impacted by this defect.
+      options:
+        - SHAFT Engine
+        - Chaos Engine
+        - Chaos Control
+        - Chaos Terminal
+        - Chaos Cut
+        - Chaos VR
+        - Chaos Hub
+        - Automatest Org Profile / Docs
+        - Other AutomatestHQ Repository
+    validations:
+      required: true
   - type: textarea
     id: summary
     attributes:
-      label: What happened?
-      description: Clear description of the bug and observed impact.
-      placeholder: Describe the defect clearly.
+      label: Business & User Impact
+      description: Clear description of the defect and observed user or workflow impact.
+      placeholder: Describe what failed and who/what is blocked.
+    validations:
+      required: true
+  - type: textarea
+    id: file_targets
+    attributes:
+      label: Exact Files, Endpoints, or Live Surfaces
+      description: List the exact file paths, CLI subcommands, URLs, or UI screens where the bug manifests.
+      placeholder: |
+        - `path/to/file`
+        - Live endpoint or UI route
     validations:
       required: true
   - type: textarea
     id: repro
     attributes:
-      label: Minimal reproduction steps
-      description: Exact commands, configuration, or code to reproduce the issue.
+      label: Minimal Reproduction Steps
+      description: Exact commands, configuration, or code to reproduce the issue deterministically.
       placeholder: |
         1. Run `...`
         2. Observe `...`
     validations:
       required: true
   - type: textarea
-    id: expected
+    id: expected_actual
     attributes:
-      label: Expected vs. actual behavior
-      description: What should happen instead, and what real E2E check would catch this regression?
+      label: Expected vs. Actual Behavior & Real E2E Regression Check
+      description: State what should happen instead and specify the real end-to-end test or verification command (no mock-only contract theater) that catches this regression.
+      placeholder: |
+        - Expected: ...
+        - Actual: ...
+        - Real E2E check: `...`
+    validations:
+      required: true
+  - type: dropdown
+    id: caliber_surface
+    attributes:
+      label: Caliber v2.1 UI/UX Surface Impact
+      description: Does this defect affect any Caliber v2.1 visual, motion, SVG, README, or accessibility surface?
+      options:
+        - None (backend / CLI / governance only)
+        - Web / Docs / GitHub README / SVG (Zero-CLS, 0% 33-hex blocklist)
+        - Mobile / Desktop / VR UI (Obsidian-First #0F172A, WCAG 2.2 SC 1.4.11, Motion Physics)
+        - Hosted Brand Assets / CDN
     validations:
       required: true
   - type: input
     id: environment
     attributes:
       label: Environment
-      description: OS, runtime version (Java/Python/Node), and package or commit SHA.
+      description: OS, runtime version (Java/Python/Node/Android), and commit SHA or release tag.
       placeholder: "Ubuntu 24.04, Python 3.12, commit ..."
     validations:
       required: true
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Hygiene & Disclosure Check
+      options:
+        - label: I confirmed this report contains no secrets, tokens, PII, or private/client material and is not an undisclosed security vulnerability.
+          required: true

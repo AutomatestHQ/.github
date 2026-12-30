@@ -33,7 +33,7 @@ class GovernanceCheckTest(unittest.TestCase):
                 ".github/PULL_REQUEST_TEMPLATE.md",
                 ".github/ISSUE_TEMPLATE/config.yml",
                 ".github/ISSUE_TEMPLATE/bug_report.yml",
-                ".github/ISSUE_TEMPLATE/feature_request.yml",
+                ".github/ISSUE_TEMPLATE/epic_feature.yml",
                 ".github/rulesets/main-brand-assets.json",
                 ".github/workflows/brand-assets.yml",
             ):
@@ -192,6 +192,212 @@ jobs:
             (root / "SUPPORT.md").symlink_to(outside)
             errs_sym = mod.check_repo(root)
             self.assertTrue(any("symlink" in e for e in errs_sym), errs_sym)
+
+    def test_issue_forms_and_config_parse_live_templates(self) -> None:
+        bug = mod._parse_yaml_strict(
+            (REPO_ROOT / ".github/ISSUE_TEMPLATE/bug_report.yml").read_text(encoding="utf-8"),
+            "bug_report.yml",
+        )
+        epic = mod._parse_yaml_strict(
+            (REPO_ROOT / ".github/ISSUE_TEMPLATE/epic_feature.yml").read_text(encoding="utf-8"),
+            "epic_feature.yml",
+        )
+        cfg = mod._parse_yaml_strict(
+            (REPO_ROOT / ".github/ISSUE_TEMPLATE/config.yml").read_text(encoding="utf-8"),
+            "config.yml",
+        )
+        self.assertEqual(bug["labels"], ["bug"])
+        self.assertEqual(epic["labels"], ["enhancement"])
+        self.assertIsInstance(cfg["contact_links"], list)
+        self.assertGreaterEqual(len(cfg["contact_links"]), 2)
+
+    def test_issue_form_rejects_malformed_yaml_syntax(self) -> None:
+        bad_yamls = {
+            "tab_indent": "name: Bug\ndescription: Desc\nbody:\n\t- type: markdown\n",
+            "duplicate_key": "name: Bug\nname: Dup\ndescription: Desc\nbody:\n  - type: markdown\n    attributes:\n      value: hi\n",
+            "unclosed_quote": 'name: "Unclosed\ndescription: Desc\nbody:\n  - type: markdown\n',
+            "unclosed_flow_list": 'name: Bug\ndescription: Desc\nlabels: ["bug"\nbody:\n  - type: markdown\n',
+            "bad_dedent_block": "name: Bug\ndescription: Desc\nbody:\n  - type: markdown\n    attributes:\n      value: |\n          line1\n        line2\n",
+        }
+        for case, raw in bad_yamls.items():
+            with self.subTest(case=case):
+                errs = mod.validate_issue_form(raw, f"{case}.yml")
+                self.assertTrue(errs, f"expected syntax error for {case}")
+
+    def test_issue_form_rejects_github_schema_violations(self) -> None:
+        malformed_form = """name: Bad Form
+description: Violates GitHub Issue Form schema
+unknown_top: true
+body:
+  - type: markdown
+    id: bad_md_id
+    attributes:
+      value: Hello
+    validations:
+      required: true
+  - type: bogus_widget
+    id: bad_type
+    attributes:
+      label: Nope
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      default: 99
+      options:
+        - SHAFT Engine
+        - SHAFT Engine
+    validations:
+      required: "yes"
+  - type: textarea
+    id: product
+    attributes:
+      label: Duplicate ID
+      unknown_attr: x
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: Valid
+          required: "nope"
+    validations:
+      required: true
+"""
+        errs = mod.validate_issue_form(malformed_form, "bad_form.yml")
+        for expected in (
+            "unsupported GitHub Issue Form top-level keys",
+            "markdown element must not declare 'id'",
+            "(markdown) must not declare 'validations'",
+            "type invalid ('bogus_widget')",
+            "dropdown has duplicate options",
+            "dropdown attributes.default out of range",
+            "validations.required must be a boolean",
+            "duplicate form element id 'product'",
+            "attributes has unsupported keys for 'textarea'",
+            "(checkboxes) must not declare 'validations'",
+            "options[0].required must be a boolean",
+        ):
+            self.assertTrue(any(expected in e for e in errs), (expected, errs))
+
+    def test_issue_form_rejects_caliber_e2e_and_extra_unvalidated_forms(self) -> None:
+        with self._temp_repo() as root:
+            bug_path = root / ".github/ISSUE_TEMPLATE/bug_report.yml"
+            bug_path.write_text(
+                bug_path.read_text(encoding="utf-8")
+                .replace("Chaos Engine", "ChaosEngine")
+                .replace("id: file_targets", "id: other_field"),
+                encoding="utf-8",
+            )
+            extra = root / ".github/ISSUE_TEMPLATE/extra_broken.yml"
+            extra.write_text("name: Extra\ndescription: Broken\nbody: []\n", encoding="utf-8")
+            errs = mod.check_repo(root)
+            self.assertTrue(any("non-canonical joined Chaos product name 'ChaosEngine'" in e for e in errs), errs)
+            self.assertTrue(any("product dropdown missing canonical product name 'Chaos Engine'" in e for e in errs), errs)
+            self.assertTrue(any("missing required 'file_targets' field" in e for e in errs), errs)
+            self.assertTrue(any("extra_broken.yml: 'body' must be a non-empty list" in e for e in errs), errs)
+
+    def test_issue_config_and_pr_template_reject_drift(self) -> None:
+        bad_cfg = """blank_issues_enabled: "yes"
+extra_key: 1
+contact_links:
+  - name: Insecure
+    url: http://example.com
+    about: Missing https and required links
+"""
+        cfg_errs = mod.validate_issue_config(bad_cfg, "config.yml")
+        for expected in (
+            "unsupported config.yml top-level keys",
+            "'blank_issues_enabled' must be a boolean",
+            "url must use https://",
+            "docs.automatest.org",
+            "SECURITY.md",
+        ):
+            self.assertTrue(any(expected in e for e in cfg_errs), (expected, cfg_errs))
+
+        bad_pr = "## Summary\nAnti-contract-theater E2E with no secrets using ChaosControl.\n"
+        pr_errs = mod.validate_pr_template(bad_pr, ".github/PULL_REQUEST_TEMPLATE.md")
+        for expected in (
+            "non-canonical joined Chaos product name 'ChaosControl'",
+            "`--merge` compatibility",
+            "accidental closing verbs",
+            "Caliber v2.1 compliance",
+            "canonical Space-Separated Title Case product name 'SHAFT Engine'",
+        ):
+            self.assertTrue(any(expected in e for e in pr_errs), (expected, pr_errs))
+
+    def test_adversarial_yaml_parser_url_spoof_comment_smuggle_and_md_template(self) -> None:
+        # 1. Valid YAML features: leading ---, explicit indent indicator |2, tabs inside block scalar body, wide dash spacing.
+        valid_yaml = """---
+name: Demo
+description: Valid YAML edge cases
+body:
+  -   type: markdown
+      attributes:
+        value: |2
+          \tindented tab inside block scalar
+          second line
+"""
+        parsed = mod._parse_yaml_strict(valid_yaml, "valid.yml")
+        self.assertEqual(parsed["name"], "Demo")
+        self.assertIn("\tindented tab", parsed["body"][0]["attributes"]["value"])
+
+        # 2. Invalid YAML bypasses: unquoted ': ', flow mapping, YAML 1.1 boolean trap, unknown escape, nested flow list.
+        for label, bad in (
+            ("unquoted_colon", "name: Foo: Bar\ndescription: x\nbody: []\n"),
+            ("flow_map", "name: Bug\ndescription: x\nlabels: {a: 1}\nbody: []\n"),
+            ("yaml11_bool", "name: Bug\ndescription: x\nlabels: [yes]\nbody: []\n"),
+            ("bad_escape", 'name: "bad\\z"\ndescription: x\nbody: []\n'),
+            ("nested_flow", 'name: Bug\ndescription: x\nlabels: [["bug"]]\nbody: []\n'),
+        ):
+            with self.subTest(yaml_bypass=label):
+                with self.assertRaises(mod._YamlParseError):
+                    mod._parse_yaml_strict(bad, f"{label}.yml")
+
+        # 3. Invalid top-level assignees/projects/type types rejected.
+        bad_types = """name: Bug
+description: Bad optional top types
+assignees: 123
+projects: true
+type: ""
+body:
+  - type: markdown
+    attributes:
+      value: hi
+"""
+        type_errs = mod.validate_issue_form(bad_types, "types.yml")
+        self.assertTrue(any("'assignees' must be a string or list" in e for e in type_errs), type_errs)
+        self.assertTrue(any("'projects' must be a string or list" in e for e in type_errs), type_errs)
+        self.assertTrue(any("'type' must be a non-empty string" in e for e in type_errs), type_errs)
+
+        # 4. Spoofed host URLs in config.yml rejected.
+        spoof_cfg = """contact_links:
+  - name: Docs
+    url: https://evil.example/?ref=docs.automatest.org
+    about: Spoofed docs host
+  - name: Security
+    url: https://evil.example/SECURITY.md
+    about: Spoofed security host
+"""
+        spoof_errs = mod.validate_issue_config(spoof_cfg, "config.yml")
+        self.assertTrue(any("docs.automatest.org" in e for e in spoof_errs), spoof_errs)
+        self.assertTrue(any("SECURITY.md" in e for e in spoof_errs), spoof_errs)
+
+        # 5. HTML-comment-only PR template clauses rejected; case-insensitive ShaftEngine / Chaosengine caught; legacy .md issue template rejected.
+        commented_pr = (
+            "<!-- anti-contract-theater E2E no secrets --merge closing verb non-closing Caliber v2.1 "
+            "SHAFT Engine Chaos Engine Chaos Control Chaos Terminal Chaos Cut Chaos VR Chaos Hub -->\n"
+            "## Summary\nUses ShaftEngine and Chaosengine.\n"
+        )
+        cpr_errs = mod.validate_pr_template(commented_pr, ".github/PULL_REQUEST_TEMPLATE.md")
+        self.assertTrue(any("anti-contract-theater" in e for e in cpr_errs), cpr_errs)
+        self.assertTrue(any("ShaftEngine" in e for e in cpr_errs), cpr_errs)
+        self.assertTrue(any("Chaosengine" in e for e in cpr_errs), cpr_errs)
+
+        with self._temp_repo() as root:
+            (root / ".github/ISSUE_TEMPLATE/legacy_bug.md").write_text("# Old bug template\n", encoding="utf-8")
+            errs = mod.check_repo(root)
+            self.assertTrue(any("legacy Markdown issue template forbidden" in e for e in errs), errs)
 
 
 if __name__ == "__main__":
