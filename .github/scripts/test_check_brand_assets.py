@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -1608,6 +1609,23 @@ jobs:
             ("unbalanced_anchor", base_readme + '\n<a href="https://www.automatest.org/#gh-light-mode-only">x</a>\n', "README.md: unbalanced #gh-light-mode-only (2) vs #gh-dark-mode-only (1) anchors"),
             ("unbalanced_img", base_readme + '\n<img src="profile/assets/automatest-lockup-light.svg#gh-light-mode-only" alt="x">\n', "README.md: unbalanced #gh-light-mode-only (2) vs #gh-dark-mode-only (1) image fragments"),
             ("commented_only", f"<!--\n{base_readme}\n-->\n# AutomatestHQ `.github`\n", "README.md: missing paired #gh-light-mode-only/#gh-dark-mode-only anchors"),
+            ("fenced_only", f"```html\n{base_readme}\n```\n# AutomatestHQ `.github`\n", "README.md: missing paired #gh-light-mode-only/#gh-dark-mode-only anchors"),
+            ("suffix_query", base_readme.replace("automatest.org/#gh-light-mode-only", "automatest.org/#gh-light-mode-only?v=1"), "README.md: trailing query string after #gh-*-mode-only"),
+            (
+                "cross_wired",
+                base_readme.replace("automatest-lockup-light.svg#gh-light-mode-only", "TEMP_DARK").replace("automatest-lockup-dark.svg#gh-dark-mode-only", "automatest-lockup-light.svg#gh-light-mode-only").replace("TEMP_DARK", "automatest-lockup-dark.svg#gh-dark-mode-only"),
+                "README.md: mismatched #gh-*-mode-only fragments",
+            ),
+            (
+                "dark_then_light_ws",
+                re.sub(
+                    r"(<a\b[^>]*#gh-light-mode-only.*?</a>)(<a\b[^>]*#gh-dark-mode-only.*?</a>)",
+                    r"\2 \1",
+                    base_readme,
+                    flags=re.S,
+                ),
+                "README.md: whitespace forbidden between paired",
+            ),
         )
         for label, content, needle in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:

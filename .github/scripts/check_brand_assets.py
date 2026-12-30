@@ -1960,20 +1960,32 @@ def _check_profile_readme_caliber_v2(doc_rel: str, dtext_visible: str, img_targe
     errors: list[str] = []
     if re.search(r"<\s*(?:picture|source)\b", dtext_visible, re.I):
         errors.append(f"{doc_rel}: forbidden <picture>/<source> tag (use paired #gh-light-mode-only/#gh-dark-mode-only anchors)")
-    if re.search(r"</a>\s+<a\b[^>]*#gh-dark-mode-only", dtext_visible, re.I):
+    if re.search(r"</a>\s+<a\b[^>]*#gh-(?:light|dark)-mode-only(?=[\"' \t\r\n>])", dtext_visible, re.I):
         errors.append(f"{doc_rel}: whitespace forbidden between paired #gh-light-mode-only/#gh-dark-mode-only anchors")
-    light_a = len(re.findall(r"<a\b[^>]*\bhref=[\"'][^\"']*#gh-light-mode-only(?![A-Za-z0-9_-])", dtext_visible, re.I))
-    dark_a = len(re.findall(r"<a\b[^>]*\bhref=[\"'][^\"']*#gh-dark-mode-only(?![A-Za-z0-9_-])", dtext_visible, re.I))
+    light_a = len(re.findall(r"<a\b[^>]*\bhref=[\"'][^\"']*#gh-light-mode-only[\"']", dtext_visible, re.I))
+    dark_a = len(re.findall(r"<a\b[^>]*\bhref=[\"'][^\"']*#gh-dark-mode-only[\"']", dtext_visible, re.I))
     if light_a == 0 or dark_a == 0:
         errors.append(f"{doc_rel}: missing paired #gh-light-mode-only/#gh-dark-mode-only anchors")
     elif light_a != dark_a:
         errors.append(f"{doc_rel}: unbalanced #gh-light-mode-only ({light_a}) vs #gh-dark-mode-only ({dark_a}) anchors")
-    light_img = len(re.findall(r"<img\b[^>]*\bsrc=[\"'][^\"']*#gh-light-mode-only(?![A-Za-z0-9_-])", dtext_visible, re.I))
-    dark_img = len(re.findall(r"<img\b[^>]*\bsrc=[\"'][^\"']*#gh-dark-mode-only(?![A-Za-z0-9_-])", dtext_visible, re.I))
+    light_img = len(re.findall(r"<img\b[^>]*\bsrc=[\"'][^\"']*#gh-light-mode-only[\"']", dtext_visible, re.I))
+    dark_img = len(re.findall(r"<img\b[^>]*\bsrc=[\"'][^\"']*#gh-dark-mode-only[\"']", dtext_visible, re.I))
     if light_img == 0 or dark_img == 0:
         errors.append(f"{doc_rel}: missing paired #gh-light-mode-only/#gh-dark-mode-only image fragments")
     elif light_img != dark_img:
         errors.append(f"{doc_rel}: unbalanced #gh-light-mode-only ({light_img}) vs #gh-dark-mode-only ({dark_img}) image fragments")
+    for m_pair in re.finditer(
+        r"<a\b[^>]*\bhref=[\"']([^\"']+)[\"'][^>]*>\s*<img\b[^>]*\bsrc=[\"']([^\"']+)[\"'][^>]*>\s*</a>",
+        dtext_visible,
+        re.I | re.S,
+    ):
+        p_href, p_src = m_pair.group(1), m_pair.group(2)
+        h_frag = "#gh-light-mode-only" if p_href.endswith("#gh-light-mode-only") else ("#gh-dark-mode-only" if p_href.endswith("#gh-dark-mode-only") else "")
+        s_frag = "#gh-light-mode-only" if p_src.endswith("#gh-light-mode-only") else ("#gh-dark-mode-only" if p_src.endswith("#gh-dark-mode-only") else "")
+        if h_frag != s_frag:
+            errors.append(f"{doc_rel}: mismatched #gh-*-mode-only fragments between anchor ({p_href!r}) and img ({p_src!r})")
+    if re.search(r"#gh-(?:light|dark)-mode-only\?", dtext_visible, re.I):
+        errors.append(f"{doc_rel}: trailing query string after #gh-*-mode-only fragment breaks GitHub CSS selector")
     if doc_rel != "profile/README.md":
         return errors
     base = "https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets"
@@ -2170,6 +2182,8 @@ def check_repo(root: Path) -> list[str]:
                 errors.append(f"{doc_rel}: non-canonical joined Chaos product name {bad_name!r} (use Space-Separated Title Case)")
         if doc_rel in ("profile/README.md", "README.md"):
             dtext_visible = re.sub(r"<!--.*?-->", "", dtext, flags=re.S)
+            dtext_visible = re.sub(r"```[\s\S]*?```", "", dtext_visible)
+            dtext_visible = re.sub(r"~~~[\s\S]*?~~~", "", dtext_visible)
             img_targets = set(_extract_image_targets(dtext_visible))
             if doc_rel == "profile/README.md":
                 for prod_name in CHAOS_CANONICAL_PRODUCT_NAMES:
