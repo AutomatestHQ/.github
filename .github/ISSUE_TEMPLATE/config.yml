@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Automatest Documentation
+    url: https://docs.automatest.org/
+    about: Read guides, API references, and troubleshooting docs before opening an issue.
+  - name: Report a Security Vulnerability Privately
+    url: https://github.com/AutomatestHQ/.github/blob/main/SECURITY.md
+    about: Never disclose security vulnerabilities in public issues. Follow our coordinated disclosure policy.
