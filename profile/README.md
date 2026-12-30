@@ -138,6 +138,19 @@ Fundamentals come first; tools and AI accelerate what you can already engineer a
 
 ---
 
+## For AI Agents
+
+Machine-readable indexes for coding agents and retrieval workflows:
+
+- [`docs.automatest.org/llms.txt`](https://docs.automatest.org/llms.txt) — organization documentation index
+- [`docs.automatest.org/docs_map.md`](https://docs.automatest.org/docs_map.md) — cross-product documentation map
+- [`docs.automatest.org/chaos/llms.txt`](https://docs.automatest.org/chaos/llms.txt) — Chaos ecosystem index
+- [`docs.automatest.org/shaft/llms.txt`](https://docs.automatest.org/shaft/llms.txt) — SHAFT Engine index
+- [`chaos-engine/llms.txt`](https://github.com/AutomatestHQ/chaos-engine/blob/main/llms.txt) — Chaos Engine repo index
+- [`chaos-terminal/llms.txt`](https://github.com/AutomatestHQ/chaos-terminal/blob/main/llms.txt) — Chaos Terminal repo index
+
+---
+
 ## Engineering Governance & Backwards Compatibility
 
 - **Permissive & Commercial-Safe:** Public frameworks, harnesses, and reference repositories under `AutomatestHQ` are licensed under **MIT** with zero telemetry and continuous 3-OS verification (`Ubuntu`, `Windows`, `macOS`).
