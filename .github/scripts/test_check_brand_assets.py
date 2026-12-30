@@ -1778,6 +1778,104 @@ jobs:
             errs = cba.check_brain_sig_banners(root, brain)
             self.assertTrue(any("sig-mark-128.png: SHA-256 drift vs brain identity/out/sig-mark-128.png" in e for e in errs), errs)
 
+    def test_adversarial_extra_assets_json_hardening_png_alpha_and_zero_cls_bypasses(self) -> None:
+        # 1. Extra PNG with banned hex and nested SVG with <script> are audited even when pinned in manifest.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            (root / "profile" / "assets" / "extra.png").write_bytes(_make_rgb_png(4, 4, (0xE1, 0x1D, 0x48)))
+            sub_dir = root / "profile" / "assets" / "sub"
+            sub_dir.mkdir()
+            (sub_dir / "evil.svg").write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" data-geometry="caliber-v1"><script>alert(1)</script></svg>',
+                encoding="utf-8",
+            )
+            _sync_asset_manifest(root)
+            errs = cba.check_repo(root)
+            self.assertTrue(any("extra.png: PNG contains banned legacy hex #E11D48" in e for e in errs), errs)
+            self.assertTrue(any("sub/evil.svg: forbidden SVG tag <script>" in e for e in errs), errs)
+
+        # 2. Disallowed extension (.exe) fails build_asset_manifest and check_repo.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            (root / "profile" / "assets" / "bad.exe").write_bytes(b"MZ")
+            with self.assertRaises(ValueError):
+                cba.build_asset_manifest(root)
+            errs = cba.check_repo(root)
+            self.assertTrue(any("disallowed hosted asset file type 'exe'" in e for e in errs), errs)
+
+        # 3. Manifest rejects NaN, duplicate keys, extra keys, and non-image width/height.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            mpath = root / "profile" / "assets" / cba.ASSET_MANIFEST_FILE
+            raw_m = mpath.read_text(encoding="utf-8")
+            mpath.write_text(raw_m.replace('"width": 962.2', '"width": NaN', 1), encoding="utf-8")
+            errs_nan = cba.check_repo(root)
+            self.assertTrue(any("forbidden non-standard JSON constant" in e for e in errs_nan), errs_nan)
+
+            mpath.write_text('{"schema":"a","schema":"b"}', encoding="utf-8")
+            errs_dup = cba.check_repo(root)
+            self.assertTrue(any("duplicate JSON key 'schema'" in e for e in errs_dup), errs_dup)
+
+            data = json.loads(raw_m)
+            data["extraTop"] = 1
+            for item in data["assets"]:
+                if item["type"] == "css":
+                    item["width"] = 10
+                    break
+            mpath.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            errs_keys = cba.check_repo(root)
+            self.assertTrue(any("unsupported top-level keys ['extraTop']" in e for e in errs_keys), errs_keys)
+            self.assertTrue(any("has unsupported keys ['width']" in e for e in errs_keys), errs_keys)
+
+        # 4. PNG pixel scanner handles translucent alpha>0, RGB tRNS transparency key, and truncated input.
+        def _chunk(ctype: bytes, payload: bytes) -> bytes:
+            return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", zlib.crc32(ctype + payload) & 0xFFFFFFFF)
+
+        rgba_semi = (
+            cba.PNG_SIG
+            + _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            + _chunk(b"IDAT", zlib.compress(b"\x00\xe1\x1d\x48\x7f"))
+            + _chunk(b"IEND", b"")
+        )
+        self.assertEqual(cba._check_png_banned_hexes(rgba_semi), ["#E11D48"])
+
+        rgb_trns = (
+            cba.PNG_SIG
+            + _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + _chunk(b"tRNS", struct.pack(">HHH", 0xE1, 0x1D, 0x48))
+            + _chunk(b"IDAT", zlib.compress(b"\x00\xe1\x1d\x48"))
+            + _chunk(b"IEND", b"")
+        )
+        self.assertEqual(cba._check_png_banned_hexes(rgb_trns), [])
+        with self.assertRaises(ValueError):
+            cba._check_png_banned_hexes(cba.PNG_SIG + b"\x00")
+
+        # 5. Zero-CLS rejects Markdown image in profile/README.md, case/path-normalized aspect drift, bare lockup without dims, and for-the-badge shields.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            p = root / "profile" / "README.md"
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                .replace("style=flat-square&labelColor=0F172A", "style=for-the-badge&labelColor=0F172A", 1)
+                + "\n![nosize](https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/hero-light.gif)\n"
+                + '<img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/./HERO-LIGHT.GIF" width="820" height="200">\n',
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("forbids Markdown image embed" in e for e in errs), errs)
+            self.assertTrue(any("not for-the-badge" in e for e in errs), errs)
+            self.assertTrue(any("Zero-CLS aspect-ratio drift" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            rd = root / "README.md"
+            rd.write_text(
+                rd.read_text(encoding="utf-8") + '\n<img src="profile/assets/lockup-light.svg" alt="bare">\n',
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("README.md: Zero-CLS lockup <img> missing explicit positive integer width/height" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

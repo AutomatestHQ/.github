@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +73,12 @@ CANONICAL_CALIBER_PRODUCT_NAMES: tuple[str, ...] = (
     "Chaos VR",
     "Chaos Hub",
 )
-_JOINED_CHAOS_PRODUCT_RE = re.compile(r"(?<![A-Za-z0-9])Chaos(?:Control|Terminal|VR|Hub|Engine|Cut)(?![A-Za-z0-9])")
+_JOINED_CHAOS_PRODUCT_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:Chaos(?:Control|Terminal|VR|Hub|Engine|Cut)|ShaftEngine)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_BLOCK_SCALAR_HEADER_RE = re.compile(r"^([|>])([+-]?)([1-9]?)$")
+_YAML11_BOOL_TRAP = frozenset({"yes", "no", "on", "off", "y", "n"})
 _ISSUE_FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _ISSUE_FORM_TOP_KEYS = frozenset({"name", "description", "title", "labels", "assignees", "projects", "type", "body"})
 _ISSUE_FORM_ELEM_KEYS = frozenset({"type", "id", "attributes", "validations"})
@@ -581,14 +587,16 @@ def _parse_yaml_scalar(raw: str, lineno: int) -> Any:
         out: list[str] = []
         i = 1
         end = len(val) - 1
+        esc_map = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "t": "\t", "r": "\r", "0": "\0"}
         while i < end:
             ch = val[i]
             if ch == "\\":
                 if i + 1 >= end:
                     raise _YamlParseError(f"line {lineno}: trailing escape in double-quoted string")
                 nxt = val[i + 1]
-                esc_map = {'"': '"', "\\": "\\", "n": "\n", "t": "\t", "r": "\r"}
-                out.append(esc_map.get(nxt, nxt))
+                if nxt not in esc_map:
+                    raise _YamlParseError(f"line {lineno}: unsupported escape sequence '\\{nxt}' in double-quoted string")
+                out.append(esc_map[nxt])
                 i += 2
             elif ch == '"':
                 raise _YamlParseError(f"line {lineno}: unescaped quote inside double-quoted string")
@@ -613,6 +621,8 @@ def _parse_yaml_scalar(raw: str, lineno: int) -> Any:
             out.append(ch)
             i += 1
         return "".join(out)
+    if val.startswith("{"):
+        raise _YamlParseError(f"line {lineno}: flow mappings are not supported in GitHub issue forms")
     if val.startswith("["):
         if not val.endswith("]"):
             raise _YamlParseError(f"line {lineno}: unterminated flow list")
@@ -649,6 +659,8 @@ def _parse_yaml_scalar(raw: str, lineno: int) -> Any:
                 elif ch == '"':
                     in_dq = True
                     cur.append(ch)
+                elif ch in ("[", "]", "{", "}"):
+                    raise _YamlParseError(f"line {lineno}: nested flow collection is not supported")
                 elif ch == ",":
                     tok = "".join(cur).strip()
                     if not tok:
@@ -665,15 +677,21 @@ def _parse_yaml_scalar(raw: str, lineno: int) -> Any:
             raise _YamlParseError(f"line {lineno}: trailing comma in flow list")
         items.append(_parse_yaml_scalar(tok, lineno))
         return items
+    if re.search(r":(?:\s|$)", val):
+        raise _YamlParseError(f"line {lineno}: unquoted ':' in plain scalar (quote the string for GitHub YAML compatibility)")
     low = val.lower()
     if low == "true":
         return True
     if low == "false":
         return False
+    if low in _YAML11_BOOL_TRAP:
+        raise _YamlParseError(f"line {lineno}: unquoted YAML 1.1 boolean literal {val!r} (use true/false or quote string)")
     if low in ("null", "~"):
         return None
     if re.fullmatch(r"-?(?:0|[1-9]\d*)", val):
         return int(val)
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", val):
+        return float(val)
     return val
 
 
@@ -721,15 +739,17 @@ def _split_yaml_kv(text: str, lineno: int) -> tuple[str, str] | None:
 def _parse_yaml_strict(text: str, label: str) -> Any:
     """Strict stdlib YAML subset parser for GitHub Issue Forms and config.yml."""
     raw_lines = text.splitlines()
-    for lineno, raw in enumerate(raw_lines, start=1):
+    n = len(raw_lines)
+
+    def _check_no_leading_tabs(idx: int) -> None:
+        raw = raw_lines[idx]
         lead_len = len(raw) - len(raw.lstrip(" \t"))
         if "\t" in raw[:lead_len]:
-            raise _YamlParseError(f"{label}:{lineno}: tab indentation is invalid in YAML")
-
-    n = len(raw_lines)
+            raise _YamlParseError(f"{label}:{idx + 1}: tab indentation is invalid in YAML")
 
     def next_content(idx: int) -> int:
         while idx < n:
+            _check_no_leading_tabs(idx)
             code, _ = _split_yaml_comment(raw_lines[idx])
             if code.strip():
                 return idx
@@ -737,16 +757,20 @@ def _parse_yaml_strict(text: str, label: str) -> Any:
         return n
 
     def line_info(idx: int) -> tuple[int, str, int]:
+        _check_no_leading_tabs(idx)
         code, _ = _split_yaml_comment(raw_lines[idx])
         stripped = code.strip()
         indent = len(code) - len(code.lstrip(" "))
         return indent, stripped, idx + 1
 
     def parse_block_scalar(idx: int, parent_indent: int, header: str) -> tuple[str, int]:
-        style = header[0]
-        chomp = header[1] if len(header) > 1 and header[1] in ("-", "+") else ""
+        m_hdr = _BLOCK_SCALAR_HEADER_RE.match(header)
+        if not m_hdr:
+            raise _YamlParseError(f"{label}:{idx}: invalid block scalar header {header!r}")
+        style, chomp, ind_digit = m_hdr.groups()
+        explicit_indent = (parent_indent + int(ind_digit)) if ind_digit else None
         collected: list[tuple[int | None, str]] = []
-        block_indent: int | None = None
+        block_indent: int | None = explicit_indent
         i = idx
         while i < n:
             raw = raw_lines[i]
@@ -810,7 +834,9 @@ def _parse_yaml_strict(text: str, label: str) -> Any:
                 raise _YamlParseError(f"{label}:{lineno}: unexpected indentation in sequence")
             if not (stripped == "-" or stripped.startswith("- ")):
                 break
-            rest = stripped[1:].strip()
+            after_dash = stripped[1:]
+            lead_after_dash = len(after_dash) - len(after_dash.lstrip(" "))
+            rest = after_dash.strip()
             if not rest:
                 nxt = next_content(i + 1)
                 if nxt >= n:
@@ -827,7 +853,7 @@ def _parse_yaml_strict(text: str, label: str) -> Any:
                 continue
             kv = _split_yaml_kv(rest, lineno)
             if kv is not None:
-                item_indent = seq_indent + 2
+                item_indent = seq_indent + 1 + lead_after_dash
                 item_map, i = parse_map_entry(i, item_indent, kv[0], kv[1], lineno, {})
                 while True:
                     i = next_content(i)
@@ -844,7 +870,7 @@ def _parse_yaml_strict(text: str, label: str) -> Any:
                     item_map, i = parse_map_entry(i, item_indent, c_kv[0], c_kv[1], c_ln, item_map)
                 items.append(item_map)
             else:
-                if re.match(r"^[|>][+-]?$", rest):
+                if _BLOCK_SCALAR_HEADER_RE.match(rest):
                     val, i = parse_block_scalar(i + 1, seq_indent, rest)
                     items.append(val)
                 else:
@@ -862,7 +888,7 @@ def _parse_yaml_strict(text: str, label: str) -> Any:
     ) -> tuple[dict[str, Any], int]:
         if key in mapping:
             raise _YamlParseError(f"{label}:{lineno}: duplicate mapping key {key!r}")
-        if re.match(r"^[|>][+-]?$", rhs):
+        if _BLOCK_SCALAR_HEADER_RE.match(rhs):
             val, nxt = parse_block_scalar(idx + 1, map_indent, rhs)
             mapping[key] = val
             return mapping, nxt
@@ -904,7 +930,12 @@ def _parse_yaml_strict(text: str, label: str) -> Any:
     start = next_content(0)
     if start >= n:
         raise _YamlParseError(f"{label}: empty YAML document")
-    start_ind, _, start_ln = line_info(start)
+    start_ind, start_str, start_ln = line_info(start)
+    if start_ind == 0 and start_str == "---":
+        start = next_content(start + 1)
+        if start >= n:
+            raise _YamlParseError(f"{label}: empty YAML document after '---'")
+        start_ind, start_str, start_ln = line_info(start)
     if start_ind != 0:
         raise _YamlParseError(f"{label}:{start_ln}: top-level YAML must start at column 0")
     doc, end_idx = parse_node(start, 0)
@@ -958,12 +989,15 @@ def validate_issue_config(text: str, label: str) -> list[str]:
                 errors.append(f"{label}: contact_links[{idx}].{req} must be a non-empty string")
         url = link.get("url")
         if isinstance(url, str):
-            if not url.startswith("https://"):
+            parsed = urllib.parse.urlsplit(url)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme != "https" or not host:
                 errors.append(f"{label}: contact_links[{idx}].url must use https://")
-            if "docs.automatest.org" in url:
-                has_docs = True
-            if "SECURITY.md" in url:
-                has_security = True
+            else:
+                if host == "docs.automatest.org":
+                    has_docs = True
+                if host == "github.com" and parsed.path == "/AutomatestHQ/.github/blob/main/SECURITY.md":
+                    has_security = True
     if not has_docs:
         errors.append(f"{label}: contact_links must include a link to docs.automatest.org")
     if not has_security:
@@ -994,16 +1028,20 @@ def validate_issue_form(text: str, label: str) -> list[str]:
     if "title" in data and (not isinstance(data["title"], str) or not data["title"].strip()):
         errors.append(f"{label}: 'title' must be a non-empty string when provided")
 
-    if "labels" in data:
-        lbls = data["labels"]
-        if isinstance(lbls, str):
-            if not lbls.strip():
-                errors.append(f"{label}: 'labels' string must be non-empty")
-        elif isinstance(lbls, list):
-            if not lbls or not all(isinstance(x, str) and x.strip() for x in lbls):
-                errors.append(f"{label}: 'labels' list must contain non-empty strings")
-        else:
-            errors.append(f"{label}: 'labels' must be a string or list of strings")
+    if "type" in data and (not isinstance(data["type"], str) or not data["type"].strip()):
+        errors.append(f"{label}: 'type' must be a non-empty string when provided")
+
+    for str_or_list_key in ("labels", "assignees", "projects"):
+        if str_or_list_key in data:
+            val = data[str_or_list_key]
+            if isinstance(val, str):
+                if not val.strip():
+                    errors.append(f"{label}: '{str_or_list_key}' string must be non-empty")
+            elif isinstance(val, list):
+                if not val or not all(isinstance(x, str) and x.strip() for x in val):
+                    errors.append(f"{label}: '{str_or_list_key}' list must contain non-empty strings")
+            else:
+                errors.append(f"{label}: '{str_or_list_key}' must be a string or list of strings")
 
     body = data.get("body")
     if not isinstance(body, list) or not body:
@@ -1131,7 +1169,8 @@ def validate_pr_template(text: str, label: str = ".github/PULL_REQUEST_TEMPLATE.
     errors: list[str] = []
     _scan_leaks(text, label, errors)
     _scan_joined_chaos_names(text, label, errors)
-    low = text.lower()
+    visible = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    low = visible.lower()
     if "anti-contract-theater" not in low or "e2e" not in low:
         errors.append(f"{label}: must include anti-contract-theater & E2E verification checklist")
     if "no secrets" not in low:
@@ -1143,7 +1182,7 @@ def validate_pr_template(text: str, label: str = ".github/PULL_REQUEST_TEMPLATE.
     if "caliber v2.1" not in low:
         errors.append(f"{label}: must include Caliber v2.1 compliance verification")
     for pname in CANONICAL_CALIBER_PRODUCT_NAMES:
-        if pname not in text:
+        if pname not in visible:
             errors.append(f"{label}: must list canonical Space-Separated Title Case product name {pname!r}")
     return errors
 
@@ -1197,6 +1236,8 @@ def check_community_health(root: Path, required_files: tuple[str, ...] = REQUIRE
                     errors.append(err or f"{rel}: unreadable")
                     continue
                 errors.extend(validate_issue_form(text, rel))
+            elif extra.suffix.lower() == ".md":
+                errors.append(f"{rel}: legacy Markdown issue template forbidden (use structured GitHub YAML Issue Forms)")
     return errors
 
 

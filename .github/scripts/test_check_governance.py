@@ -326,6 +326,79 @@ contact_links:
         ):
             self.assertTrue(any(expected in e for e in pr_errs), (expected, pr_errs))
 
+    def test_adversarial_yaml_parser_url_spoof_comment_smuggle_and_md_template(self) -> None:
+        # 1. Valid YAML features: leading ---, explicit indent indicator |2, tabs inside block scalar body, wide dash spacing.
+        valid_yaml = """---
+name: Demo
+description: Valid YAML edge cases
+body:
+  -   type: markdown
+      attributes:
+        value: |2
+          \tindented tab inside block scalar
+          second line
+"""
+        parsed = mod._parse_yaml_strict(valid_yaml, "valid.yml")
+        self.assertEqual(parsed["name"], "Demo")
+        self.assertIn("\tindented tab", parsed["body"][0]["attributes"]["value"])
+
+        # 2. Invalid YAML bypasses: unquoted ': ', flow mapping, YAML 1.1 boolean trap, unknown escape, nested flow list.
+        for label, bad in (
+            ("unquoted_colon", "name: Foo: Bar\ndescription: x\nbody: []\n"),
+            ("flow_map", "name: Bug\ndescription: x\nlabels: {a: 1}\nbody: []\n"),
+            ("yaml11_bool", "name: Bug\ndescription: x\nlabels: [yes]\nbody: []\n"),
+            ("bad_escape", 'name: "bad\\z"\ndescription: x\nbody: []\n'),
+            ("nested_flow", 'name: Bug\ndescription: x\nlabels: [["bug"]]\nbody: []\n'),
+        ):
+            with self.subTest(yaml_bypass=label):
+                with self.assertRaises(mod._YamlParseError):
+                    mod._parse_yaml_strict(bad, f"{label}.yml")
+
+        # 3. Invalid top-level assignees/projects/type types rejected.
+        bad_types = """name: Bug
+description: Bad optional top types
+assignees: 123
+projects: true
+type: ""
+body:
+  - type: markdown
+    attributes:
+      value: hi
+"""
+        type_errs = mod.validate_issue_form(bad_types, "types.yml")
+        self.assertTrue(any("'assignees' must be a string or list" in e for e in type_errs), type_errs)
+        self.assertTrue(any("'projects' must be a string or list" in e for e in type_errs), type_errs)
+        self.assertTrue(any("'type' must be a non-empty string" in e for e in type_errs), type_errs)
+
+        # 4. Spoofed host URLs in config.yml rejected.
+        spoof_cfg = """contact_links:
+  - name: Docs
+    url: https://evil.example/?ref=docs.automatest.org
+    about: Spoofed docs host
+  - name: Security
+    url: https://evil.example/SECURITY.md
+    about: Spoofed security host
+"""
+        spoof_errs = mod.validate_issue_config(spoof_cfg, "config.yml")
+        self.assertTrue(any("docs.automatest.org" in e for e in spoof_errs), spoof_errs)
+        self.assertTrue(any("SECURITY.md" in e for e in spoof_errs), spoof_errs)
+
+        # 5. HTML-comment-only PR template clauses rejected; case-insensitive ShaftEngine / Chaosengine caught; legacy .md issue template rejected.
+        commented_pr = (
+            "<!-- anti-contract-theater E2E no secrets --merge closing verb non-closing Caliber v2.1 "
+            "SHAFT Engine Chaos Engine Chaos Control Chaos Terminal Chaos Cut Chaos VR Chaos Hub -->\n"
+            "## Summary\nUses ShaftEngine and Chaosengine.\n"
+        )
+        cpr_errs = mod.validate_pr_template(commented_pr, ".github/PULL_REQUEST_TEMPLATE.md")
+        self.assertTrue(any("anti-contract-theater" in e for e in cpr_errs), cpr_errs)
+        self.assertTrue(any("ShaftEngine" in e for e in cpr_errs), cpr_errs)
+        self.assertTrue(any("Chaosengine" in e for e in cpr_errs), cpr_errs)
+
+        with self._temp_repo() as root:
+            (root / ".github/ISSUE_TEMPLATE/legacy_bug.md").write_text("# Old bug template\n", encoding="utf-8")
+            errs = mod.check_repo(root)
+            self.assertTrue(any("legacy Markdown issue template forbidden" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()
