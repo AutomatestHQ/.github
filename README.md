@@ -1,11 +1,5 @@
 <div align="center">
-  <a href="https://www.automatest.org/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./profile/assets/automatest-lockup-dark.svg">
-      <source media="(prefers-color-scheme: light)" srcset="./profile/assets/automatest-lockup-light.svg">
-      <img alt="Automatest" src="./profile/assets/automatest-lockup-light.svg" width="481" height="120">
-    </picture>
-  </a>
+  <a href="https://www.automatest.org/#gh-light-mode-only"><img src="profile/assets/automatest-lockup-light.svg#gh-light-mode-only" alt="Automatest" width="289" height="72"></a><a href="https://www.automatest.org/#gh-dark-mode-only"><img src="profile/assets/automatest-lockup-dark.svg#gh-dark-mode-only" alt="Automatest" width="289" height="72"></a>
 </div>
 
 # AutomatestHQ `.github`
