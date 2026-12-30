@@ -1136,6 +1136,12 @@ def check_dependabot(root: Path) -> list[str]:
             errors.append(
                 f"{label}: updates[{idx}].schedule.interval must be one of {sorted(ALLOWED_DEPENDABOT_INTERVALS)}"
             )
+        cooldown = entry.get("cooldown")
+        default_days = cooldown.get("default-days") if isinstance(cooldown, dict) else None
+        if isinstance(default_days, bool) or not isinstance(default_days, int) or default_days < 7:
+            errors.append(
+                f"{label}: updates[{idx}].cooldown.default-days must be an integer >= 7 (Zizmor dependabot-cooldown)"
+            )
         if eco == "github-actions" and directory == "/" and isinstance(sched, dict) and sched.get("interval") == "weekly":
             has_gha_weekly = True
     if not has_gha_weekly:
