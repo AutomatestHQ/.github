@@ -1,12 +1,15 @@
-# Optional Owner-Applied Ruleset Template (`#10`)
+# Optional Owner-Applied Ruleset Template (`#10`, `#39`, `#40`)
 
 > **Not applied automatically.** Live `main` branch protection / rulesets are intentionally left untouched for repository owners to enable when desired.
 
-## Check Name Mapping
+## Enforced Policy Contract
 
-- **Workflow:** `Brand Assets Contract` (`.github/workflows/brand-assets.yml`)
-- **UI display label:** `Brand Assets Contract / verify-brand-assets`
-- **Ruleset API `context`:** `verify-brand-assets` (`integration_id: 15368` — GitHub Actions)
+- **Branch protection:** `deletion` and `non_fast_forward` enabled on `refs/heads/main`.
+- **Signed commits:** `required_signatures` enabled so every commit on `main` carries a verified cryptographic signature.
+- **Merge-only policy:** `pull_request.parameters.allowed_merge_methods: ["merge"]` enforces `--merge` commits only (no squash, no rebase) and requires review thread resolution.
+- **Required status checks (`integration_id: 15368` — GitHub Actions):**
+  - `verify-brand-assets` (`.github/workflows/brand-assets.yml`)
+  - `Supply-Chain, Ruleset & Catalog Audit` (`.github/workflows/security.yml`)
 
 ## Apply (Owner Action)
 

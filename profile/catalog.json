@@ -1,0 +1,296 @@
+{
+  "schema": "automatest-org-catalog/v1",
+  "version": "1.0.0",
+  "caliberSpec": "2.1",
+  "organization": {
+    "primaryOrg": "AutomatestHQ",
+    "redirectOrg": "ShaftHQ",
+    "parentBrand": "Automatest",
+    "website": "https://www.automatest.org/",
+    "docsBase": "https://docs.automatest.org/",
+    "contactEmail": "info@automatest.org",
+    "sharedGovernanceRepos": [
+      "AutomatestHQ/.github",
+      "ShaftHQ/.github"
+    ],
+    "redirectContinuity": {
+      "legacyOrg": "ShaftHQ",
+      "legacyOrgUrl": "https://github.com/ShaftHQ",
+      "legacyDocsHost": "shafthq.github.io",
+      "canonicalDocsHost": "docs.automatest.org",
+      "legacyMavenGroupId": "io.github.shafthq"
+    }
+  },
+  "caliberV21": {
+    "obsidianCanvas": "#0F172A",
+    "lightCanvas": "#FFFFFF",
+    "inkDark": "#F8FAFC",
+    "inkLight": "#181D27",
+    "wcagNonTextSlate": "#64748B",
+    "borderDark": "#334155",
+    "borderLight": "#CBD5E1",
+    "bannedLegacyHexCount": 33,
+    "typography": {
+      "display": "Caliber Display",
+      "body": "Caliber Text",
+      "uiFallback": "IBM Plex Sans",
+      "mono": "IBM Plex Mono"
+    },
+    "colorPartitions": {
+      "automatest": {
+        "primary": "#005596",
+        "secondary": "#00335C",
+        "accent": "#C4162A",
+        "forbidden": ["#526378"]
+      },
+      "shaft": {
+        "primary": "#005596",
+        "secondary": "#00335C",
+        "accent": "#005596",
+        "forbidden": ["#C4162A", "#526378"]
+      },
+      "chaos-core": {
+        "primary": "#00335C",
+        "secondary": "#526378",
+        "accent": "#C4162A",
+        "forbidden": ["#005596"]
+      },
+      "chaos-vr": {
+        "primary": "#00335C",
+        "secondary": "#3C8527",
+        "accent": "#4ADE32",
+        "forbidden": ["#005596"]
+      },
+      "chaos-hub": {
+        "primary": "#0F172A",
+        "secondary": "#526378",
+        "accent": "#C4162A",
+        "forbidden": ["#005596", "#00335C"]
+      },
+      "omg": {
+        "primary": "#090D16",
+        "secondary": "#38BDF8",
+        "accent": "#FACC15",
+        "forbidden": ["#005596", "#00335C", "#C4162A", "#526378"]
+      }
+    }
+  },
+  "governanceParity": {
+    "defaultBranch": "main",
+    "mergePolicy": "merge",
+    "pinnedNodeRuntime": 24,
+    "ruleset": {
+      "file": ".github/rulesets/main-brand-assets.json",
+      "requiredSignatures": true,
+      "allowedMergeMethods": ["merge"],
+      "requireNonFastForward": true,
+      "requireDeletionProtection": true,
+      "requiredStatusChecks": [
+        "verify-brand-assets",
+        "Supply-Chain, Ruleset & Catalog Audit"
+      ]
+    },
+    "privacyFirewall": {
+      "excludePrivateRepos": true,
+      "excludedRepoPatterns": [
+        "hrsd-*",
+        "automatest-brain",
+        "omg-brain",
+        "automatest-selenium-webdriver-course",
+        "chaos-hub"
+      ]
+    }
+  },
+  "products": [
+    {
+      "id": "shaft",
+      "displayName": "SHAFT Engine",
+      "category": "open-source-product",
+      "colorPartition": "shaft",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/shaft",
+      "repoUrl": "https://github.com/AutomatestHQ/shaft",
+      "docsUrl": "https://docs.automatest.org/shaft/",
+      "extraUrls": [
+        "https://automatesthq.github.io/shaft/"
+      ],
+      "lockupLight": "shaft-lockup-light.svg",
+      "lockupDark": "shaft-lockup-dark.svg",
+      "heroLight": "heroes/shaft/hero-light.gif",
+      "heroDark": "heroes/shaft/hero-dark.gif",
+      "showInOrgProfile": true,
+      "showInShaftRedirect": true
+    },
+    {
+      "id": "chaos-engine",
+      "displayName": "Chaos Engine",
+      "category": "open-source-product",
+      "colorPartition": "chaos-core",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/chaos-engine",
+      "repoUrl": "https://github.com/AutomatestHQ/chaos-engine",
+      "docsUrl": "https://docs.automatest.org/chaos/",
+      "extraUrls": [
+        "https://github.com/AutomatestHQ/chaos-engine/blob/main/ROADMAP.md",
+        "https://github.com/AutomatestHQ/chaos-engine/blob/main/llms.txt"
+      ],
+      "lockupLight": "chaos-engine-lockup-light.svg",
+      "lockupDark": "chaos-engine-lockup-dark.svg",
+      "heroLight": "heroes/chaos-engine/hero-light.gif",
+      "heroDark": "heroes/chaos-engine/hero-dark.gif",
+      "showInOrgProfile": true,
+      "showInShaftRedirect": true
+    },
+    {
+      "id": "chaos-terminal",
+      "displayName": "Chaos Terminal",
+      "category": "open-source-product",
+      "colorPartition": "chaos-core",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/chaos-terminal",
+      "repoUrl": "https://github.com/AutomatestHQ/chaos-terminal",
+      "docsUrl": "https://github.com/AutomatestHQ/chaos-terminal/tree/main/docs",
+      "extraUrls": [
+        "https://github.com/AutomatestHQ/chaos-terminal/releases",
+        "https://github.com/AutomatestHQ/chaos-terminal/blob/main/llms.txt"
+      ],
+      "lockupLight": "chaos-terminal-lockup-light.svg",
+      "lockupDark": "chaos-terminal-lockup-dark.svg",
+      "heroLight": "heroes/chaos-terminal/hero-light.gif",
+      "heroDark": "heroes/chaos-terminal/hero-dark.gif",
+      "showInOrgProfile": true,
+      "showInShaftRedirect": true
+    },
+    {
+      "id": "chaos-control",
+      "displayName": "Chaos Control",
+      "category": "open-source-product",
+      "colorPartition": "chaos-core",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/chaos-control",
+      "repoUrl": "https://github.com/AutomatestHQ/chaos-control",
+      "docsUrl": "https://github.com/AutomatestHQ/chaos-control/tree/main/docs",
+      "extraUrls": [
+        "https://github.com/AutomatestHQ/chaos-control/releases"
+      ],
+      "lockupLight": "chaos-control-lockup-light.svg",
+      "lockupDark": "chaos-control-lockup-dark.svg",
+      "heroLight": "heroes/chaos-control/hero-light.gif",
+      "heroDark": "heroes/chaos-control/hero-dark.gif",
+      "showInOrgProfile": true,
+      "showInShaftRedirect": true
+    },
+    {
+      "id": "chaos-cut",
+      "displayName": "Chaos Cut",
+      "category": "open-source-product",
+      "colorPartition": "chaos-core",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/chaos-cut",
+      "repoUrl": "https://github.com/AutomatestHQ/chaos-cut",
+      "docsUrl": "https://github.com/AutomatestHQ/chaos-cut/blob/main/docs/setup/INSTALL.md",
+      "extraUrls": [
+        "https://github.com/AutomatestHQ/chaos-cut/blob/main/SKILL.md"
+      ],
+      "lockupLight": "chaos-cut-lockup-light.svg",
+      "lockupDark": "chaos-cut-lockup-dark.svg",
+      "heroLight": "heroes/chaos-cut/hero-light.gif",
+      "heroDark": "heroes/chaos-cut/hero-dark.gif",
+      "showInOrgProfile": true,
+      "showInShaftRedirect": true
+    },
+    {
+      "id": "chaos-vr",
+      "displayName": "Chaos VR",
+      "category": "open-source-product",
+      "colorPartition": "chaos-vr",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/chaos-vr",
+      "repoUrl": "https://github.com/AutomatestHQ/chaos-vr",
+      "docsUrl": "https://github.com/AutomatestHQ/chaos-vr/tree/main/docs/adr",
+      "extraUrls": [
+        "https://github.com/AutomatestHQ/chaos-vr/tree/main/docs/brand"
+      ],
+      "lockupLight": "chaos-vr-lockup-light.svg",
+      "lockupDark": "chaos-vr-lockup-dark.svg",
+      "heroLight": "heroes/chaos-vr/hero-light.gif",
+      "heroDark": "heroes/chaos-vr/hero-dark.gif",
+      "showInOrgProfile": true,
+      "showInShaftRedirect": true
+    },
+    {
+      "id": "chaos-hub",
+      "displayName": "Chaos Hub",
+      "category": "ecosystem-brand",
+      "colorPartition": "chaos-hub",
+      "publicRepo": false,
+      "repo": null,
+      "repoUrl": null,
+      "docsUrl": "https://www.automatest.org/",
+      "extraUrls": [],
+      "lockupLight": "chaos-hub-lockup-light.svg",
+      "lockupDark": "chaos-hub-lockup-dark.svg",
+      "heroLight": null,
+      "heroDark": null,
+      "showInOrgProfile": true,
+      "showInShaftRedirect": true
+    },
+    {
+      "id": "automatest",
+      "displayName": "Automatest",
+      "category": "parent-brand",
+      "colorPartition": "automatest",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/.github",
+      "repoUrl": "https://github.com/AutomatestHQ/.github",
+      "docsUrl": "https://docs.automatest.org/",
+      "extraUrls": [
+        "https://www.automatest.org/",
+        "https://docs.automatest.org/llms.txt",
+        "https://docs.automatest.org/docs_map.md",
+        "https://docs.automatest.org/chaos/llms.txt",
+        "https://docs.automatest.org/shaft/llms.txt"
+      ],
+      "lockupLight": "automatest-lockup-light.svg",
+      "lockupDark": "automatest-lockup-dark.svg",
+      "heroLight": "hero-light.gif",
+      "heroDark": "hero-dark.gif",
+      "showInOrgProfile": true,
+      "showInShaftRedirect": true
+    },
+    {
+      "id": "automatest-shop-demo",
+      "displayName": "Automatest Shop Demo",
+      "category": "curriculum-reference",
+      "colorPartition": "automatest",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/automatest-shop-demo",
+      "repoUrl": "https://github.com/AutomatestHQ/automatest-shop-demo",
+      "docsUrl": "https://github.com/AutomatestHQ/automatest-shop-demo",
+      "extraUrls": [],
+      "lockupLight": null,
+      "lockupDark": null,
+      "heroLight": "heroes/automatest-shop-demo/hero-light.gif",
+      "heroDark": "heroes/automatest-shop-demo/hero-dark.gif",
+      "showInOrgProfile": true,
+      "showInShaftRedirect": false
+    },
+    {
+      "id": "omg",
+      "displayName": "One More Game",
+      "category": "ecosystem-brand",
+      "colorPartition": "omg",
+      "publicRepo": false,
+      "repo": null,
+      "repoUrl": null,
+      "docsUrl": "https://github.com/AutomatestHQ/chaos-cut",
+      "extraUrls": [],
+      "lockupLight": "omg-lockup-light.svg",
+      "lockupDark": "omg-lockup-dark.svg",
+      "heroLight": null,
+      "heroDark": null,
+      "showInOrgProfile": true,
+      "showInShaftRedirect": false
+    }
+  ]
+}

@@ -133,6 +133,7 @@ Fundamentals come first; tools and AI accelerate what you can already engineer a
 
 | Repository / Program | Stack & Architecture | Purpose |
 | :--- | :--- | :--- |
+| **[Automatest Shop Demo](https://github.com/AutomatestHQ/automatest-shop-demo)** | `Java 25 LTS` · `Self-Hosted` · `localStorage` | Deterministic one-command reference e-commerce application for pure Selenium WebDriver & SHAFT Engine labs. |
 | **Pure Selenium WebDriver Mastery** | Flagship Pure Selenium 4, Java 25 LTS, JUnit 6 & 3-OS Grid CI training suite | *Coming Soon* |
 | **[Automatest Leveling Up & Enterprise Advisory](https://www.automatest.org/)** | `Live Cohorts` · `AI & QE Maturity Assessment` (`Human -> Leviathan`) | Hands-on SDET upskilling cohorts, team transformation roadmaps, and standards-backed quality engineering assessments (ISTQB CTAL-TAE v2, ISO 29119, DORA, NIST AI RMF). |
 
