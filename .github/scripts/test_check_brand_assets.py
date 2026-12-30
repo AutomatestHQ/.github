@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -1257,7 +1258,7 @@ jobs:
                 rd.read_text(encoding="utf-8")
                 + '\n<img src="profile/assets/hero-light.png" alt="ok">\n'
                 + '![ok](./profile/assets/hero-dark.png)\n'
-                + '<source srcset="data:image/png;base64,iVBORw0KGgo= 1x, profile/assets/hero-light.png 2x">\n',
+                + '<img srcset="data:image/png;base64,iVBORw0KGgo= 1x, profile/assets/hero-light.png 2x" alt="ok">\n',
                 encoding="utf-8",
             )
             p = root / "profile" / "README.md"
@@ -1596,6 +1597,42 @@ jobs:
             errs = cba.check_repo(root)
             self.assertTrue(any("missing canonical Chaos product name 'Chaos VR'" in e for e in errs), errs)
             self.assertTrue(any("missing Chaos VR lockup reference 'chaos-vr-lockup-dark.svg'" in e for e in errs), errs)
+
+    def test_root_readme_dual_theme_guard(self) -> None:
+        base_readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        cases = (
+            ("picture_source", base_readme + '\n<picture><source srcset="x"></picture>\n', "README.md: forbidden <picture>/<source> tag"),
+            ("standalone_source", base_readme + '\n<source srcset="profile/assets/hero-light.png">\n', "README.md: forbidden <picture>/<source> tag"),
+            ("anchor_ws", base_readme.replace("</a><a href=\"https://www.automatest.org/#gh-dark-mode-only\"", "</a> <a href=\"https://www.automatest.org/#gh-dark-mode-only\""), "README.md: whitespace forbidden between paired"),
+            ("missing_dark_anchor", base_readme.replace("#gh-dark-mode-only", "", 1), "README.md: missing paired #gh-light-mode-only/#gh-dark-mode-only anchors"),
+            ("missing_dark_img", base_readme.replace('automatest-lockup-dark.svg#gh-dark-mode-only', 'automatest-lockup-dark.svg'), "README.md: missing paired #gh-light-mode-only/#gh-dark-mode-only image fragments"),
+            ("unbalanced_anchor", base_readme + '\n<a href="https://www.automatest.org/#gh-light-mode-only">x</a>\n', "README.md: unbalanced #gh-light-mode-only (2) vs #gh-dark-mode-only (1) anchors"),
+            ("unbalanced_img", base_readme + '\n<img src="profile/assets/automatest-lockup-light.svg#gh-light-mode-only" alt="x">\n', "README.md: unbalanced #gh-light-mode-only (2) vs #gh-dark-mode-only (1) image fragments"),
+            ("commented_only", f"<!--\n{base_readme}\n-->\n# AutomatestHQ `.github`\n", "README.md: missing paired #gh-light-mode-only/#gh-dark-mode-only anchors"),
+            ("fenced_only", f"```html\n{base_readme}\n```\n# AutomatestHQ `.github`\n", "README.md: missing paired #gh-light-mode-only/#gh-dark-mode-only anchors"),
+            ("suffix_query", base_readme.replace("automatest.org/#gh-light-mode-only", "automatest.org/#gh-light-mode-only?v=1"), "README.md: trailing query string after #gh-*-mode-only"),
+            (
+                "cross_wired",
+                base_readme.replace("automatest-lockup-light.svg#gh-light-mode-only", "TEMP_DARK").replace("automatest-lockup-dark.svg#gh-dark-mode-only", "automatest-lockup-light.svg#gh-light-mode-only").replace("TEMP_DARK", "automatest-lockup-dark.svg#gh-dark-mode-only"),
+                "README.md: mismatched #gh-*-mode-only fragments",
+            ),
+            (
+                "dark_then_light_ws",
+                re.sub(
+                    r"(<a\b[^>]*#gh-light-mode-only.*?</a>)(<a\b[^>]*#gh-dark-mode-only.*?</a>)",
+                    r"\2 \1",
+                    base_readme,
+                    flags=re.S,
+                ),
+                "README.md: whitespace forbidden between paired",
+            ),
+        )
+        for label, content, needle in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                (root / "README.md").write_text(content, encoding="utf-8")
+                errs = cba.check_repo(root)
+                self.assertTrue(any(needle in e for e in errs), (label, errs))
 
 
 if __name__ == "__main__":
