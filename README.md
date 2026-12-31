@@ -4,4 +4,4 @@
 
 # AutomatestHQ `.github`
 
-Organization profile landing page (`profile/README.md`), official Caliber v2.1 visual assets (`profile/assets/`), and community health defaults for **[Automatest](https://github.com/AutomatestHQ)** ([www.automatest.org](https://www.automatest.org/)).
+Organization profile landing page (`profile/README.md`), machine-readable product catalog (`profile/catalog.json`), official Caliber v2.1 visual assets (`profile/assets/`), and community health defaults for **[Automatest](https://github.com/AutomatestHQ)** ([www.automatest.org](https://www.automatest.org/) · **[Automatest Docs](https://docs.automatest.org/)** / [`AutomatestHQ/docs`](https://github.com/AutomatestHQ/docs)).

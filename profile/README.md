@@ -133,6 +133,7 @@ Fundamentals come first; tools and AI accelerate what you can already engineer a
 
 | Repository / Program | Stack & Architecture | Purpose |
 | :--- | :--- | :--- |
+| **[Automatest Docs](https://github.com/AutomatestHQ/docs)** | `Docusaurus` · `Caliber v2.1` · `llms.txt` | Unified open-source documentation hub at [docs.automatest.org](https://docs.automatest.org/) for **SHAFT Engine** & **Chaos Engine** (transferred from `ShaftHQ/shafthq.github.io`). |
 | **[Automatest Shop Demo](https://github.com/AutomatestHQ/automatest-shop-demo)** | `Java 25 LTS` · `Self-Hosted` · `localStorage` | Deterministic one-command reference e-commerce application for pure Selenium WebDriver & SHAFT Engine labs. |
 | **Pure Selenium WebDriver Mastery** | Flagship Pure Selenium 4, Java 25 LTS, JUnit 6 & 3-OS Grid CI training suite | *Coming Soon* |
 | **[Automatest Leveling Up & Enterprise Advisory](https://www.automatest.org/)** | `Live Cohorts` · `AI & QE Maturity Assessment` (`Human -> Leviathan`) | Hands-on SDET upskilling cohorts, team transformation roadmaps, and standards-backed quality engineering assessments (ISTQB CTAL-TAE v2, ISO 29119, DORA, NIST AI RMF). |
@@ -155,5 +156,5 @@ Machine-readable indexes for coding agents and retrieval workflows:
 ## Engineering Governance & Backwards Compatibility
 
 - **Permissive & Commercial-Safe:** Public frameworks, harnesses, and reference repositories under `AutomatestHQ` are licensed under **MIT** with zero telemetry and continuous 3-OS verification (`Ubuntu`, `Windows`, `macOS`).
-- **Permanent `ShaftHQ` Redirect Continuity:** Repositories transferred from [`ShaftHQ`](https://github.com/ShaftHQ) retain permanent server-side GitHub HTTP `301`, `git clone`, `raw.githubusercontent.com`, and issue/PR redirects, alongside `io.github.shafthq` Maven coordinate and `Chaos Engine` installer compatibility.
+- **Permanent `ShaftHQ` Redirect Continuity:** Repositories transferred from [`ShaftHQ`](https://github.com/ShaftHQ) — including `ShaftHQ/shafthq.github.io`, transferred to [`AutomatestHQ/docs`](https://github.com/AutomatestHQ/docs) and serving [`docs.automatest.org`](https://docs.automatest.org/) — retain permanent server-side GitHub HTTP `301`, `git clone`, `raw.githubusercontent.com`, and issue/PR redirects, alongside `io.github.shafthq` Maven coordinate and `Chaos Engine` installer compatibility.
 - **Connect:** [www.automatest.org](https://www.automatest.org/) · [LinkedIn](https://www.linkedin.com/company/64714967/) · [Facebook Page](https://www.facebook.com/automatest.training) · [Automatest Community](https://www.facebook.com/groups/Automatest/) · [info@automatest.org](mailto:info@automatest.org)
