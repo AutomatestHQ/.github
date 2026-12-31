@@ -2147,18 +2147,226 @@ def _check_github_asset_url(doc_rel: str, scheme: str | None, auth_sep: str, raw
     return True, errs
 
 
-class _ImgZeroClsParser(HTMLParser):
+_GH_THEME_FRAG_RE = re.compile(r"(#gh-(?:light|dark)-mode-only)(.*)$", re.I | re.S)
+_GH_THEME_TOKEN_RE = re.compile(r"#gh-(?:light|dark)-mode-only", re.I)
+_ASSET_THEME_POLARITY_RE = re.compile(r"(?:^|[-_])(light|dark)\.(?:svg|png|gif|jpe?g|webp)$", re.I)
+_MD_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_PARA_BREAK_RE = re.compile(r"\r?\n[ \t]*\r?\n")
+
+
+def _find_matching_backticks_end(text: str, start: int, limit: int) -> int | None:
+    j = start
+    while j < limit and text[j] == "`":
+        j += 1
+    tick_len = j - start
+    k = j
+    while k < limit:
+        if text[k] == "`":
+            m_end = k
+            while m_end < limit and text[m_end] == "`":
+                m_end += 1
+            if m_end - k == tick_len:
+                return m_end
+            k = m_end
+        else:
+            k += 1
+    return None
+
+
+def _strip_inline_code_spans(text: str) -> str:
+    """Strip matched CommonMark inline backtick code spans without crossing paragraph breaks."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] != "`":
+            out.append(text[i])
+            i += 1
+            continue
+        para_break = _PARA_BREAK_RE.search(text, i)
+        limit = para_break.start() if para_break is not None else n
+        end_tick = _find_matching_backticks_end(text, i, limit)
+        if end_tick is not None:
+            i = end_tick
+        else:
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            out.append(text[i:j])
+            i = j
+    return "".join(out)
+
+
+def _strip_md_fences_and_comments(dtext: str) -> str:
+    """Strip GFM fenced code blocks, HTML comments, and inline code spans in linear order."""
+    out_lines: list[str] = []
+    in_fence_char = ""
+    in_fence_len = 0
+    in_comment = False
+
+    for line in dtext.splitlines(keepends=True):
+        if in_fence_char:
+            stripped = line.rstrip("\r\n")
+            if re.match(rf"^ {{0,3}}{re.escape(in_fence_char)}{{{in_fence_len},}}[ \t]*$", stripped):
+                in_fence_char = ""
+                in_fence_len = 0
+            continue
+
+        if not in_comment:
+            stripped = line.rstrip("\r\n")
+            m_open = _MD_FENCE_OPEN_RE.match(stripped)
+            if m_open:
+                fence_tok, info = m_open.group(1), m_open.group(2)
+                if not (fence_tok[0] == "`" and "`" in info):
+                    in_fence_char = fence_tok[0]
+                    in_fence_len = len(fence_tok)
+                    continue
+
+        cur = line
+        kept: list[str] = []
+        while cur:
+            if in_comment:
+                end_idx = cur.find("-->")
+                if end_idx == -1:
+                    cur = ""
+                else:
+                    in_comment = False
+                    cur = cur[end_idx + 3 :]
+            else:
+                start_idx = cur.find("<!--")
+                tick_idx = cur.find("`")
+                if tick_idx != -1 and (start_idx == -1 or tick_idx < start_idx):
+                    end_tick = _find_matching_backticks_end(cur, tick_idx, len(cur))
+                    if end_tick is not None:
+                        kept.append(cur[:tick_idx])
+                        cur = cur[end_tick:]
+                    else:
+                        run_end = tick_idx
+                        while run_end < len(cur) and cur[run_end] == "`":
+                            run_end += 1
+                        kept.append(cur[:run_end])
+                        cur = cur[run_end:]
+                elif start_idx != -1:
+                    kept.append(cur[:start_idx])
+                    cur = cur[start_idx + 4 :]
+                    in_comment = True
+                else:
+                    kept.append(cur)
+                    cur = ""
+        if kept:
+            out_lines.append("".join(kept))
+
+    return _strip_inline_code_spans("".join(out_lines))
+
+
+def _classify_gh_theme_fragment(raw_url: str) -> tuple[str, str | None]:
+    if re.search(r"#gh-(?:light|dark)-mode-only\?", raw_url, re.I):
+        return "", "trailing_query"
+    matches = list(_GH_THEME_TOKEN_RE.finditer(raw_url))
+    if not matches:
+        return "", None
+    if len(matches) > 1:
+        return "", "trailing_suffix"
+    m = matches[0]
+    matched = m.group(0)
+    tail = raw_url[m.end() :]
+    if tail:
+        return "", "trailing_suffix"
+    if matched != matched.lower():
+        return "", "non_lowercase"
+    return matched, None
+
+
+class _CaliberReadmeHtmlParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.imgs: list[dict[str, str]] = []
+        self.has_picture_or_source: bool = False
+        self.theme_anchor_ws_gap: bool = False
+        self.nested_theme_anchor: bool = False
+        self.unclosed_theme_anchor: bool = False
+        self.anchors: list[tuple[str, list[str]]] = []
+        self.imgs: list[tuple[dict[str, str], str | None]] = []
+        self._anchor_stack: list[int] = []
+        self._last_closed_theme_anchor: bool = False
+        self._ws_since_theme_anchor: bool = False
+
+    @staticmethod
+    def _is_theme_url(url: str) -> bool:
+        return bool(_GH_THEME_TOKEN_RE.search(url))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.lower() != "img":
+        t = tag.lower()
+        attr_map: dict[str, str] = {}
+        for k, v in attrs:
+            attr_map.setdefault(k.lower(), v or "")
+        if t in ("picture", "source"):
+            self.has_picture_or_source = True
+            self._last_closed_theme_anchor = False
+            self._ws_since_theme_anchor = False
             return
-        self.imgs.append({k.lower(): (v or "").strip() for k, v in attrs})
+        if t == "a":
+            href = attr_map.get("href", "")
+            if self._anchor_stack:
+                parent_href = self.anchors[self._anchor_stack[-1]][0]
+                if self._is_theme_url(parent_href) or self._is_theme_url(href):
+                    self.nested_theme_anchor = True
+            if self._is_theme_url(href) and self._last_closed_theme_anchor and self._ws_since_theme_anchor:
+                self.theme_anchor_ws_gap = True
+            self._last_closed_theme_anchor = False
+            self._ws_since_theme_anchor = False
+            self._anchor_stack.append(len(self.anchors))
+            self.anchors.append((href, []))
+            return
+        if t == "img":
+            parent_href: str | None = None
+            src = attr_map.get("src", "")
+            if self._anchor_stack:
+                parent_idx = self._anchor_stack[-1]
+                parent_href = self.anchors[parent_idx][0]
+                if src.strip():
+                    self.anchors[parent_idx][1].append(src)
+            else:
+                self._last_closed_theme_anchor = False
+                self._ws_since_theme_anchor = False
+            self.imgs.append((attr_map, parent_href))
+            return
+        self._last_closed_theme_anchor = False
+        self._ws_since_theme_anchor = False
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
+        if tag.lower() == "a":
+            self.handle_endtag("a")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a":
+            if self._anchor_stack:
+                closed_idx = self._anchor_stack.pop()
+                closed_href = self.anchors[closed_idx][0]
+                self._last_closed_theme_anchor = self._is_theme_url(closed_href)
+                self._ws_since_theme_anchor = False
+        else:
+            self._last_closed_theme_anchor = False
+            self._ws_since_theme_anchor = False
+
+    def handle_data(self, data: str) -> None:
+        if not self._last_closed_theme_anchor:
+            return
+        if _PARA_BREAK_RE.search(data):
+            self._last_closed_theme_anchor = False
+            self._ws_since_theme_anchor = False
+            return
+        if data.strip() == "":
+            if data:
+                self._ws_since_theme_anchor = True
+        else:
+            self._last_closed_theme_anchor = False
+            self._ws_since_theme_anchor = False
+
+    def close(self) -> None:
+        super().close()
+        if any(self._is_theme_url(self.anchors[idx][0]) for idx in self._anchor_stack):
+            self.unclosed_theme_anchor = True
 
 
 def _parse_pos_int_attr(raw: str | None) -> int | None:
@@ -2186,40 +2394,96 @@ def _is_lockup_src(src: str) -> bool:
     return "-lockup-" in fname or fname in ("lockup-light.svg", "lockup-dark.svg")
 
 
-def _check_profile_readme_caliber_v2(
+def _check_readme_dual_theme_caliber_v2(
     doc_rel: str,
     dtext_visible: str,
     img_targets: set[str],
     asset_dims: dict[str, tuple[float, float]] | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    if re.search(r"<\s*(?:picture|source)\b", dtext_visible, re.I):
+    html_parser = _CaliberReadmeHtmlParser()
+    html_parser.feed(dtext_visible)
+    html_parser.close()
+
+    if html_parser.has_picture_or_source or re.search(r"<\s*(?:picture|source)\b", dtext_visible, re.I):
         errors.append(f"{doc_rel}: forbidden <picture>/<source> tag (use paired #gh-light-mode-only/#gh-dark-mode-only anchors)")
-    if re.search(r"</a>\s+<a\b[^>]*#gh-(?:light|dark)-mode-only(?=[\"' \t\r\n>])", dtext_visible, re.I):
+    if html_parser.theme_anchor_ws_gap:
         errors.append(f"{doc_rel}: whitespace forbidden between paired #gh-light-mode-only/#gh-dark-mode-only anchors")
-    light_a = len(re.findall(r"<a\b[^>]*\bhref=[\"'][^\"']*#gh-light-mode-only[\"']", dtext_visible, re.I))
-    dark_a = len(re.findall(r"<a\b[^>]*\bhref=[\"'][^\"']*#gh-dark-mode-only[\"']", dtext_visible, re.I))
+    if html_parser.nested_theme_anchor:
+        errors.append(f"{doc_rel}: nested or unclosed #gh-*-mode-only <a> tag is forbidden")
+    if html_parser.unclosed_theme_anchor:
+        errors.append(f"{doc_rel}: unclosed #gh-*-mode-only <a> tag")
+
+    light_a = 0
+    dark_a = 0
+    saw_trailing_query = False
+    for href, child_imgs in html_parser.anchors:
+        h_frag, h_err = _classify_gh_theme_fragment(href)
+        if h_frag == "#gh-light-mode-only":
+            light_a += 1
+        elif h_frag == "#gh-dark-mode-only":
+            dark_a += 1
+        elif h_err == "trailing_query":
+            saw_trailing_query = True
+        elif h_err == "non_lowercase":
+            errors.append(
+                f"{doc_rel}: non-lowercase #gh-*-mode-only fragment in anchor {href!r} breaks case-sensitive GitHub CSS selector"
+            )
+        elif h_err == "trailing_suffix":
+            errors.append(
+                f"{doc_rel}: trailing suffix after #gh-*-mode-only fragment in anchor {href!r} breaks GitHub CSS selector"
+            )
+        if h_frag and not child_imgs:
+            errors.append(f"{doc_rel}: {h_frag} anchor missing nested <img> for {href!r}")
+
+    light_img = 0
+    dark_img = 0
+    for img, parent_href in html_parser.imgs:
+        src = img.get("src", "")
+        s_frag, s_err = _classify_gh_theme_fragment(src)
+        if s_frag == "#gh-light-mode-only":
+            light_img += 1
+        elif s_frag == "#gh-dark-mode-only":
+            dark_img += 1
+        elif s_err == "trailing_query":
+            saw_trailing_query = True
+        elif s_err == "non_lowercase":
+            errors.append(
+                f"{doc_rel}: non-lowercase #gh-*-mode-only fragment in img {src!r} breaks case-sensitive GitHub CSS selector"
+            )
+        elif s_err == "trailing_suffix":
+            errors.append(
+                f"{doc_rel}: trailing suffix after #gh-*-mode-only fragment in img {src!r} breaks GitHub CSS selector"
+            )
+
+        if parent_href is not None:
+            p_frag, _ = _classify_gh_theme_fragment(parent_href)
+            if p_frag != s_frag:
+                errors.append(
+                    f"{doc_rel}: mismatched #gh-*-mode-only fragments between anchor ({parent_href!r}) and img ({src!r})"
+                )
+        elif s_frag:
+            errors.append(f"{doc_rel}: {s_frag} image must be wrapped in a matching anchor for {src!r}")
+
+        if s_frag and src:
+            path_only = re.split(r"[?#]", src, maxsplit=1)[0]
+            fname = _decode_percent_path(path_only).replace("\\", "/").rsplit("/", 1)[-1].lower()
+            m_theme = _ASSET_THEME_POLARITY_RE.search(fname)
+            if m_theme is not None:
+                asset_theme = m_theme.group(1).lower()
+                frag_theme = "light" if s_frag == "#gh-light-mode-only" else "dark"
+                if asset_theme != frag_theme:
+                    errors.append(f"{doc_rel}: inverted theme asset {src!r} paired with {s_frag}")
+
     if light_a == 0 or dark_a == 0:
         errors.append(f"{doc_rel}: missing paired #gh-light-mode-only/#gh-dark-mode-only anchors")
     elif light_a != dark_a:
         errors.append(f"{doc_rel}: unbalanced #gh-light-mode-only ({light_a}) vs #gh-dark-mode-only ({dark_a}) anchors")
-    light_img = len(re.findall(r"<img\b[^>]*\bsrc=[\"'][^\"']*#gh-light-mode-only[\"']", dtext_visible, re.I))
-    dark_img = len(re.findall(r"<img\b[^>]*\bsrc=[\"'][^\"']*#gh-dark-mode-only[\"']", dtext_visible, re.I))
     if light_img == 0 or dark_img == 0:
         errors.append(f"{doc_rel}: missing paired #gh-light-mode-only/#gh-dark-mode-only image fragments")
     elif light_img != dark_img:
         errors.append(f"{doc_rel}: unbalanced #gh-light-mode-only ({light_img}) vs #gh-dark-mode-only ({dark_img}) image fragments")
-    for m_pair in re.finditer(
-        r"<a\b[^>]*\bhref=[\"']([^\"']+)[\"'][^>]*>\s*<img\b[^>]*\bsrc=[\"']([^\"']+)[\"'][^>]*>\s*</a>",
-        dtext_visible,
-        re.I | re.S,
-    ):
-        p_href, p_src = m_pair.group(1), m_pair.group(2)
-        h_frag = "#gh-light-mode-only" if p_href.endswith("#gh-light-mode-only") else ("#gh-dark-mode-only" if p_href.endswith("#gh-dark-mode-only") else "")
-        s_frag = "#gh-light-mode-only" if p_src.endswith("#gh-light-mode-only") else ("#gh-dark-mode-only" if p_src.endswith("#gh-dark-mode-only") else "")
-        if h_frag != s_frag:
-            errors.append(f"{doc_rel}: mismatched #gh-*-mode-only fragments between anchor ({p_href!r}) and img ({p_src!r})")
-    if re.search(r"#gh-(?:light|dark)-mode-only\?", dtext_visible, re.I):
+    if saw_trailing_query or re.search(r"#gh-(?:light|dark)-mode-only\?", dtext_visible, re.I):
         errors.append(f"{doc_rel}: trailing query string after #gh-*-mode-only fragment breaks GitHub CSS selector")
 
     if doc_rel == "profile/README.md":
@@ -2227,21 +2491,24 @@ def _check_profile_readme_caliber_v2(
             errors.append(
                 f"{doc_rel}: Zero-CLS forbids Markdown image embed {md_img!r} (use HTML <img> with explicit width/height)"
             )
+    else:
+        for md_img in _extract_md_image_targets(dtext_visible):
+            if _GH_THEME_FRAG_RE.search(md_img):
+                errors.append(
+                    f"{doc_rel}: Markdown image embed {md_img!r} cannot use #gh-*-mode-only (use paired HTML <a><img></a> with explicit width/height)"
+                )
 
     asset_dims_ci: dict[str, tuple[float, float]] = (
         {k.casefold(): v for k, v in asset_dims.items()} if asset_dims is not None else {}
     )
-    img_parser = _ImgZeroClsParser()
-    img_parser.feed(dtext_visible)
-    img_parser.close()
-    for img in img_parser.imgs:
-        src = img.get("src", "")
+    for img, _ in html_parser.imgs:
+        src = img.get("src", "").strip()
         if not src:
             continue
         is_shields = bool(_SHIELDS_URL_RE.match(src))
         is_lockup = _is_lockup_src(src)
-        w_val = _parse_pos_int_attr(img.get("width"))
-        h_val = _parse_pos_int_attr(img.get("height"))
+        w_val = _parse_pos_int_attr(img.get("width", "").strip() or None)
+        h_val = _parse_pos_int_attr(img.get("height", "").strip() or None)
 
         if doc_rel == "profile/README.md":
             if is_shields:
@@ -2290,6 +2557,9 @@ def _check_profile_readme_caliber_v2(
         if re.search(r"\.(?:png|jpe?g|webp)(?:[?#]|$)", target, re.I):
             errors.append(f"{doc_rel}: forbidden static image embed {target!r}")
     return errors
+
+
+_check_profile_readme_caliber_v2 = _check_readme_dual_theme_caliber_v2
 
 
 def _validate_gif_bytes(data: bytes) -> tuple[int, int]:
@@ -2731,9 +3001,7 @@ def check_repo(root: Path, *, check_manifest: bool = True) -> list[str]:
                 seen_joined.add(bad_name)
                 errors.append(f"{doc_rel}: non-canonical joined Chaos product name {bad_name!r} (use Space-Separated Title Case)")
         if doc_rel in ("profile/README.md", "README.md"):
-            dtext_visible = re.sub(r"<!--.*?-->", "", dtext, flags=re.S)
-            dtext_visible = re.sub(r"```[\s\S]*?```", "", dtext_visible)
-            dtext_visible = re.sub(r"~~~[\s\S]*?~~~", "", dtext_visible)
+            dtext_visible = _strip_md_fences_and_comments(dtext)
             img_targets = set(_extract_image_targets(dtext_visible))
             if doc_rel == "profile/README.md":
                 for prod_name in CHAOS_CANONICAL_PRODUCT_NAMES:
@@ -2744,7 +3012,7 @@ def check_repo(root: Path, *, check_manifest: bool = True) -> list[str]:
                     expected_url = f"https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/{vr_lockup}{frag}"
                     if expected_url not in img_targets:
                         errors.append(f"{doc_rel}: missing Chaos VR lockup reference {vr_lockup!r}")
-            errors.extend(_check_profile_readme_caliber_v2(doc_rel, dtext_visible, img_targets, asset_dims=asset_dims))
+            errors.extend(_check_readme_dual_theme_caliber_v2(doc_rel, dtext_visible, img_targets, asset_dims=asset_dims))
         errors.extend(_scan_text_legacy_hexes(doc_rel, dtext))
         if _hex_pat("#526378").search(dtext):
             errors.append(f"{doc_rel}: parent Automatest doc must not contain #526378")
