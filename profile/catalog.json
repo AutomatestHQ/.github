@@ -259,6 +259,23 @@
       "showInShaftRedirect": true
     },
     {
+      "id": "automatest-docs",
+      "displayName": "Automatest Docs",
+      "category": "open-source-product",
+      "colorPartition": "automatest",
+      "publicRepo": true,
+      "repo": "AutomatestHQ/docs",
+      "repoUrl": "https://github.com/AutomatestHQ/docs",
+      "docsUrl": "https://docs.automatest.org/",
+      "extraUrls": [],
+      "lockupLight": null,
+      "lockupDark": null,
+      "heroLight": null,
+      "heroDark": null,
+      "showInOrgProfile": true,
+      "showInShaftRedirect": false
+    },
+    {
       "id": "automatest-shop-demo",
       "displayName": "Automatest Shop Demo",
       "category": "curriculum-reference",
