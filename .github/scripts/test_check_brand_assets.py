@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -1875,6 +1876,233 @@ jobs:
             )
             errs = cba.check_repo(root)
             self.assertTrue(any("README.md: Zero-CLS lockup <img> missing explicit positive integer width/height" in e for e in errs), errs)
+
+    def test_dual_theme_readme_hardening_and_profile_balance(self) -> None:
+        base_root = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        base_profile = (REPO_ROOT / "profile" / "README.md").read_text(encoding="utf-8")
+
+        # 1. Root README rejects uppercase fragments, inverted theme asset polarity, trailing non-query suffixes,
+        # paired unwrapped imgs, paired image-less anchors, unquoted spaced attrs with ws gap, and Markdown #gh-*-mode-only.
+        root_cases = (
+            (
+                "uppercase_fragments",
+                base_root.replace("#gh-light-mode-only", "#GH-LIGHT-MODE-ONLY"),
+                "README.md: non-lowercase #gh-*-mode-only fragment",
+            ),
+            (
+                "inverted_polarity",
+                base_root.replace("automatest-lockup-light.svg", "TMP_LOCKUP")
+                .replace("automatest-lockup-dark.svg", "automatest-lockup-light.svg")
+                .replace("TMP_LOCKUP", "automatest-lockup-dark.svg"),
+                "README.md: inverted theme asset 'profile/assets/automatest-lockup-dark.svg#gh-light-mode-only' paired with #gh-light-mode-only",
+            ),
+            (
+                "trailing_hash_suffix",
+                base_root.replace("automatest.org/#gh-light-mode-only", "automatest.org/#gh-light-mode-only#extra"),
+                "README.md: trailing suffix after #gh-*-mode-only fragment",
+            ),
+            (
+                "paired_unwrapped_imgs",
+                base_root
+                + '\n<img src="profile/assets/automatest-lockup-light.svg#gh-light-mode-only" width="289" height="72" alt="l">'
+                + '<img src="profile/assets/automatest-lockup-dark.svg#gh-dark-mode-only" width="289" height="72" alt="d">\n',
+                "README.md: #gh-light-mode-only image must be wrapped in a matching anchor",
+            ),
+            (
+                "paired_imageless_anchors",
+                base_root
+                + '\n<a href="https://www.automatest.org/#gh-light-mode-only">l</a>'
+                + '<a href="https://www.automatest.org/#gh-dark-mode-only">d</a>\n',
+                "README.md: #gh-light-mode-only anchor missing nested <img>",
+            ),
+            (
+                "unquoted_spaced_attr_ws_gap",
+                base_root.replace(
+                    '</a><a href="https://www.automatest.org/#gh-dark-mode-only">',
+                    '</a> <a href = https://www.automatest.org/#gh-dark-mode-only>',
+                ),
+                "README.md: whitespace forbidden between paired #gh-light-mode-only/#gh-dark-mode-only anchors",
+            ),
+            (
+                "markdown_theme_img",
+                base_root + "\n![Automatest](profile/assets/automatest-lockup-light.svg#gh-light-mode-only)\n",
+                "README.md: Markdown image embed 'profile/assets/automatest-lockup-light.svg#gh-light-mode-only' cannot use #gh-*-mode-only",
+            ),
+            (
+                "newline_after_fragment",
+                base_root
+                + '\n<a href="https://www.automatest.org/#gh-light-mode-only&#10;extra">'
+                + '<img src="profile/assets/automatest-lockup-light.svg#gh-light-mode-only&#10;extra" width="289" height="72" alt="x"></a>\n',
+                "README.md: trailing suffix after #gh-*-mode-only fragment",
+            ),
+            (
+                "trailing_space_after_fragment",
+                base_root.replace(
+                    'automatest.org/#gh-light-mode-only"',
+                    'automatest.org/#gh-light-mode-only "',
+                ),
+                "README.md: trailing suffix after #gh-*-mode-only fragment",
+            ),
+            (
+                "duplicate_mixed_fragments",
+                base_root.replace(
+                    "automatest.org/#gh-light-mode-only",
+                    "automatest.org/#gh-dark-mode-only#gh-light-mode-only",
+                ),
+                "README.md: trailing suffix after #gh-*-mode-only fragment",
+            ),
+            (
+                "nested_unclosed_anchor",
+                base_root.replace(
+                    '</a><a href="https://www.automatest.org/#gh-dark-mode-only">',
+                    '<a href="https://www.automatest.org/#gh-dark-mode-only">',
+                ),
+                "README.md: nested or unclosed #gh-*-mode-only <a> tag is forbidden",
+            ),
+            (
+                "comment_open_inside_code_fence_hiding_picture",
+                base_root
+                + '\n```html\n<!--\n```\n<picture><source srcset="x"></picture>\n<!-- -->\n',
+                "README.md: forbidden <picture>/<source> tag",
+            ),
+            (
+                "fence_open_inside_html_comment_hiding_picture",
+                base_root
+                + '\n<!--\n```html\n-->\n<picture><source srcset="x"></picture>\n',
+                "README.md: forbidden <picture>/<source> tag",
+            ),
+            (
+                "inline_code_comment_open_hiding_picture",
+                base_root
+                + '\nUse `<!--` carefully.\n<picture><source srcset="x"></picture>\n<!-- -->\n',
+                "README.md: forbidden <picture>/<source> tag",
+            ),
+        )
+        for label, content, needle in root_cases:
+            with self.subTest(root_case=label), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                (root / "README.md").write_text(content, encoding="utf-8")
+                errs = cba.check_repo(root)
+                self.assertTrue(any(needle in e for e in errs), (label, errs))
+
+        # 2. Ordinary non-theme <a>, inline code spans, and blank-line-separated dual-theme pairs must NOT false-positive.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            pair_line = (
+                '<a href="https://www.automatest.org/#gh-light-mode-only">'
+                '<img src="profile/assets/automatest-lockup-light.svg#gh-light-mode-only" alt="Automatest" width="289" height="72"></a>'
+                '<a href="https://www.automatest.org/#gh-dark-mode-only">'
+                '<img src="profile/assets/automatest-lockup-dark.svg#gh-dark-mode-only" alt="Automatest" width="289" height="72"></a>'
+            )
+            (root / "README.md").write_text(
+                '<a href="https://www.automatest.org/">Home</a>\n'
+                + base_root
+                + "\nDo not use `<picture>`, `<source>`, or `#gh-light-mode-only?v=1` in READMEs.\n\n"
+                + pair_line
+                + "\n\n"
+                + pair_line
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        # 3. profile/README.md rejects unbalanced #gh-*-mode-only anchors/imgs, uppercase fragments, and inverted polarity.
+        profile_cases = (
+            (
+                "profile_unbalanced_anchor",
+                base_profile + '\n<a href="https://www.automatest.org/#gh-light-mode-only">extra</a>\n',
+                "profile/README.md: unbalanced #gh-light-mode-only",
+            ),
+            (
+                "profile_unbalanced_img",
+                base_profile
+                + '\n<img src="https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/automatest-lockup-light.svg#gh-light-mode-only" width="160" height="40" alt="extra">\n',
+                "profile/README.md: unbalanced #gh-light-mode-only",
+            ),
+            (
+                "profile_uppercase_frag",
+                base_profile.replace("hero-dark.gif#gh-dark-mode-only", "hero-dark.gif#GH-DARK-MODE-ONLY"),
+                "profile/README.md: non-lowercase #gh-*-mode-only fragment",
+            ),
+            (
+                "profile_inverted_hero_polarity",
+                base_profile.replace("hero-light.gif#gh-light-mode-only", "hero-dark.gif#gh-light-mode-only"),
+                "profile/README.md: inverted theme asset",
+            ),
+        )
+        for label, content, needle in profile_cases:
+            with self.subTest(profile_case=label), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                (root / "profile" / "README.md").write_text(content, encoding="utf-8")
+                errs = cba.check_repo(root)
+                self.assertTrue(any(needle in e for e in errs), (label, errs))
+
+    def test_cli_e2e_dual_theme_readme_exit_codes(self) -> None:
+        script = SCRIPT_DIR / "check_brand_assets.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            ok = subprocess.run(
+                [sys.executable, str(script), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("BRAND_ASSETS_PASS", ok.stdout)
+
+            # Mutate root README.md with legacy <picture>/<source> -> CLI exits non-zero.
+            root_readme = root / "README.md"
+            orig_root = root_readme.read_text(encoding="utf-8")
+            root_readme.write_text(orig_root + '\n<picture><source srcset="x"></picture>\n', encoding="utf-8")
+            bad_pic = subprocess.run(
+                [sys.executable, str(script), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_pic.returncode, 1, bad_pic.stdout)
+            self.assertIn("README.md: forbidden <picture>/<source> tag", bad_pic.stderr)
+
+            # Mutate root README.md with unbalanced #gh-*-mode-only anchors -> CLI exits non-zero.
+            root_readme.write_text(
+                orig_root + '\n<a href="https://www.automatest.org/#gh-light-mode-only">x</a>\n',
+                encoding="utf-8",
+            )
+            bad_root_unbal = subprocess.run(
+                [sys.executable, str(script), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_root_unbal.returncode, 1, bad_root_unbal.stdout)
+            self.assertIn("README.md: unbalanced #gh-light-mode-only", bad_root_unbal.stderr)
+
+            # Restore root README.md and mutate profile/README.md with legacy <picture> and unbalanced #gh-*-mode-only.
+            root_readme.write_text(orig_root, encoding="utf-8")
+            prof_readme = root / "profile" / "README.md"
+            orig_prof = prof_readme.read_text(encoding="utf-8")
+            prof_readme.write_text(orig_prof + '\n<picture><source srcset="x"></picture>\n', encoding="utf-8")
+            bad_prof_pic = subprocess.run(
+                [sys.executable, str(script), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_prof_pic.returncode, 1, bad_prof_pic.stdout)
+            self.assertIn("profile/README.md: forbidden <picture>/<source> tag", bad_prof_pic.stderr)
+
+            prof_readme.write_text(
+                orig_prof + '\n<a href="https://www.automatest.org/#gh-dark-mode-only">x</a>\n',
+                encoding="utf-8",
+            )
+            bad_prof_unbal = subprocess.run(
+                [sys.executable, str(script), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_prof_unbal.returncode, 1, bad_prof_unbal.stdout)
+            self.assertIn("profile/README.md: unbalanced #gh-light-mode-only", bad_prof_unbal.stderr)
 
 
 if __name__ == "__main__":
