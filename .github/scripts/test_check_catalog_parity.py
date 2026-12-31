@@ -228,6 +228,20 @@ class CatalogParityTests(unittest.TestCase):
             errs = mod.check_repo(root)
             self.assertTrue(any("non-empty 'assets' list" in e for e in errs), errs)
 
+    def test_pinned_parent_hero_url_validation(self) -> None:
+        valid_sha = "81038a2463cdfbf7af0df011f43d6778f7169019"
+        base_readme = (REPO_ROOT / "profile/README.md").read_text(encoding="utf-8")
+        for label, content in (
+            ("short_sha", base_readme.replace(valid_sha, valid_sha[:12], 2)),
+            ("uppercase_sha", base_readme.replace(valid_sha, valid_sha.upper(), 2)),
+            ("trailing_query", base_readme.replace("hero-light.gif#gh-light-mode-only", "hero-light.gif#gh-light-mode-only?v=1")),
+            ("wrong_repo_dir", base_readme.replace("heroes/automatest-hq-dot-github/hero-light.gif", "heroes/shaft/hero-light.gif")),
+        ):
+            with self.subTest(case=label), self._temp_repo() as root:
+                (root / "profile/README.md").write_text(content, encoding="utf-8")
+                errs = mod.check_repo(root)
+                self.assertTrue(any("missing parent-brand heroLight 'hero-light.gif'" in e for e in errs), (label, errs))
+
 
 if __name__ == "__main__":
     unittest.main()

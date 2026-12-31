@@ -149,6 +149,16 @@ PRIVACY_FIREWALL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 CDN_PREFIX = "https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets/"
 
 
+def _matches_parent_hero_url(readme_text: str, asset_rel: str, frag: str) -> bool:
+    if f"{CDN_PREFIX}{asset_rel}{frag}" in readme_text:
+        return True
+    fname = asset_rel.rsplit("/", 1)[-1]
+    pinned_re = re.compile(
+        rf"https://raw\.githubusercontent\.com/AutomatestHQ/\.github/[0-9a-f]{{40}}/profile/assets/heroes/automatest-hq-dot-github/{re.escape(fname)}{re.escape(frag)}(?=[\"'\s<>)]|$)"
+    )
+    return bool(pinned_re.search(readme_text))
+
+
 def _has_parent_symlink(path: Path, root: Path) -> bool:
     cur = path
     while True:
@@ -582,9 +592,9 @@ def check_catalog_alignment(root: Path, catalog: dict[str, Any]) -> list[str]:
                     errors.append(f"profile/README.md: missing dark lockup URL {exp_dark!r} for product {pid!r}")
             if prod.get("category") == "parent-brand":
                 hl, hd = prod.get("heroLight"), prod.get("heroDark")
-                if isinstance(hl, str) and f"{CDN_PREFIX}{hl}#gh-light-mode-only" not in readme_text:
+                if isinstance(hl, str) and not _matches_parent_hero_url(readme_text, hl, "#gh-light-mode-only"):
                     errors.append(f"profile/README.md: missing parent-brand heroLight {hl!r}")
-                if isinstance(hd, str) and f"{CDN_PREFIX}{hd}#gh-dark-mode-only" not in readme_text:
+                if isinstance(hd, str) and not _matches_parent_hero_url(readme_text, hd, "#gh-dark-mode-only"):
                     errors.append(f"profile/README.md: missing parent-brand heroDark {hd!r}")
 
     if readme_text:

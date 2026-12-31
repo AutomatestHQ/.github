@@ -189,6 +189,26 @@ _ASSET_URL_RE = re.compile(
     rf"(?:(?<![A-Za-z0-9+.:,/;?#%@\\-])(https?):)?({_PATH_SEP_UNIT}+)raw\.githubusercontent\.com({_PATH_SEP_UNIT}[^\s\"'<>`)]*)",
     re.I,
 )
+_PINNED_COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_CENTRAL_HERO_DIR = "heroes/automatest-hq-dot-github/"
+
+
+def _is_allowed_asset_ref(ref: str, asset_rel: str, *, bad_prefix: bool = False) -> bool:
+    if ref == "main":
+        return True
+    if bad_prefix or not _PINNED_COMMIT_SHA_RE.fullmatch(ref):
+        return False
+    if not asset_rel.startswith(_CENTRAL_HERO_DIR):
+        return False
+    segs = asset_rel.split("/")
+    return (
+        len(segs) == 3
+        and all(seg and seg not in (".", "..") for seg in segs)
+        and "\\" not in asset_rel
+        and "%" not in asset_rel
+        and "\x00" not in asset_rel
+        and asset_rel.lower().endswith(".gif")
+    )
 _PRIVATE_REPO_URL_RE = re.compile(
     r"(?:raw\.githubusercontent\.com(?::\d+)?/|api\.github\.com(?::\d+)?/repos/|(?:www\.)?github\.com(?::\d+)?[:/]+)AutomatestHQ/chaos-hub(?![a-zA-Z0-9_-])",
     re.I,
@@ -2130,14 +2150,14 @@ def _check_github_asset_url(doc_rel: str, scheme: str | None, auth_sep: str, raw
         or _has_active_scheme_before_ws(dtext, start)
     ):
         errs.append(f"{doc_rel}: raw asset URL must use https:// for {raw_fname or raw_tail}")
-    if ref != "main":
+    had_bad = "\\" in raw_tail or "//" in raw_tail or "%" in raw_tail or a_idx != p_idx + 1
+    if not _is_allowed_asset_ref(ref, raw_fname, bad_prefix=had_bad):
         errs.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {raw_fname or raw_tail}")
     if mode.lower() == "blob":
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(f"https://github.com{qfrag}").query)
         raw_vals = [v.lower() for v in query.get("raw", [])]
         if not any(v in ("true", "1") for v in raw_vals):
             errs.append(f"{doc_rel}: github.com /blob/ image URL missing ?raw=true for {raw_fname or raw_tail}")
-    had_bad = "\\" in raw_tail or "//" in raw_tail or "%" in raw_tail or a_idx != p_idx + 1
     if not raw_fname:
         if had_bad:
             errs.append(f"{doc_rel}: non-canonical asset reference {raw_tail}")
@@ -2547,11 +2567,12 @@ def _check_readme_dual_theme_caliber_v2(
 
     if doc_rel != "profile/README.md":
         return errors
-    base = "https://raw.githubusercontent.com/AutomatestHQ/.github/main/profile/assets"
     for hero_gif in ("hero-light.gif", "hero-dark.gif"):
         frag = "#gh-dark-mode-only" if "dark" in hero_gif else "#gh-light-mode-only"
-        exp = f"{base}/{hero_gif}{frag}"
-        if exp not in img_targets:
+        pinned_re = re.compile(
+            rf"^https://raw\.githubusercontent\.com/AutomatestHQ/\.github/[0-9a-f]{{40}}/profile/assets/{re.escape(_CENTRAL_HERO_DIR)}{re.escape(hero_gif)}{re.escape(frag)}$"
+        )
+        if not any(pinned_re.fullmatch(t) for t in img_targets):
             errors.append(f"{doc_rel}: missing hero GIF reference {hero_gif!r}")
     for target in sorted(img_targets):
         if re.search(r"\.(?:png|jpe?g|webp)(?:[?#]|$)", target, re.I):
@@ -3037,7 +3058,7 @@ def check_repo(root: Path, *, check_manifest: bool = True) -> list[str]:
             target_label = fname or raw_tail
             if (scheme or "").lower() != "https" or auth_sep != "//" or _has_active_scheme_before_ws(dtext, s):
                 errors.append(f"{doc_rel}: raw asset URL must use https:// for {target_label}")
-            if ref != "main":
+            if not _is_allowed_asset_ref(ref, fname, bad_prefix=bad_prefix):
                 errors.append(f"{doc_rel}: raw asset URL uses non-main ref {ref!r} for {target_label}")
             if not fname:
                 if bad_prefix:

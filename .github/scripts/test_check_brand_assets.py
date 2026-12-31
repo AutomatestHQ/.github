@@ -2104,6 +2104,90 @@ jobs:
             self.assertEqual(bad_prof_unbal.returncode, 1, bad_prof_unbal.stdout)
             self.assertIn("profile/README.md: unbalanced #gh-light-mode-only", bad_prof_unbal.stderr)
 
+    def test_pinned_central_hero_sha_urls_accepted_and_bypass_variants_rejected(self) -> None:
+        valid_sha = "81038a2463cdfbf7af0df011f43d6778f7169019"
+        alt_sha = "a" * 40
+        base_profile = (REPO_ROOT / "profile" / "README.md").read_text(encoding="utf-8")
+
+        # 1. Valid alternate lowercase 40-hex SHA and github.com /raw/<40-hex>/ central hero URLs pass.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            (root / "profile" / "README.md").write_text(
+                base_profile.replace(valid_sha, alt_sha),
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            rd = root / "README.md"
+            rd.write_text(
+                rd.read_text(encoding="utf-8")
+                + f'\n<img src="https://github.com/AutomatestHQ/.github/raw/{valid_sha}/profile/assets/heroes/automatest-hq-dot-github/hero-light.gif" width="820" height="461" alt="ok">\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(cba.check_repo(root), [])
+
+        # 2. Floating main hero URL in profile/README.md is rejected.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_repo(Path(tmp))
+            (root / "profile" / "README.md").write_text(
+                base_profile.replace(
+                    f"{valid_sha}/profile/assets/heroes/automatest-hq-dot-github/hero-light.gif",
+                    "main/profile/assets/hero-light.gif",
+                ),
+                encoding="utf-8",
+            )
+            errs = cba.check_repo(root)
+            self.assertTrue(any("missing hero GIF reference 'hero-light.gif'" in e for e in errs), errs)
+
+        # 3. Non-central paths, bad SHAs, non-GIFs, traversal, and http:// downgrade are rejected.
+        bad_cases = (
+            (
+                f"https://raw.githubusercontent.com/AutomatestHQ/.github/{valid_sha}/profile/assets/hero-light.png",
+                f"non-main ref '{valid_sha}' for hero-light.png",
+            ),
+            (
+                f"https://raw.githubusercontent.com/AutomatestHQ/.github/{valid_sha}/profile/assets/heroes/shaft/hero-light.gif",
+                f"non-main ref '{valid_sha}' for heroes/shaft/hero-light.gif",
+            ),
+            (
+                f"https://raw.githubusercontent.com/AutomatestHQ/.github/{valid_sha.upper()}/profile/assets/heroes/automatest-hq-dot-github/hero-light.gif",
+                f"non-main ref '{valid_sha.upper()}'",
+            ),
+            (
+                "https://raw.githubusercontent.com/AutomatestHQ/.github/81038a2463cd/profile/assets/heroes/automatest-hq-dot-github/hero-light.gif",
+                "non-main ref '81038a2463cd'",
+            ),
+            (
+                f"https://raw.githubusercontent.com/AutomatestHQ/.github/{'z' * 40}/profile/assets/heroes/automatest-hq-dot-github/hero-light.gif",
+                f"non-main ref '{'z' * 40}'",
+            ),
+            (
+                f"https://raw.githubusercontent.com/AutomatestHQ/.github/{valid_sha}/profile/assets/heroes/automatest-hq-dot-github/hero-light.png",
+                f"non-main ref '{valid_sha}' for heroes/automatest-hq-dot-github/hero-light.png",
+            ),
+            (
+                f"https://raw.githubusercontent.com/AutomatestHQ/.github/{valid_sha}/profile/assets/heroes/automatest-hq-dot-github/../hero-light.gif",
+                f"non-main ref '{valid_sha}'",
+            ),
+            (
+                f"http://raw.githubusercontent.com/AutomatestHQ/.github/{valid_sha}/profile/assets/heroes/automatest-hq-dot-github/hero-light.gif",
+                "raw asset URL must use https:// for heroes/automatest-hq-dot-github/hero-light.gif",
+            ),
+            (
+                f"https://github.com/AutomatestHQ/.github/raw/{valid_sha}/profile/assets/hero-light.png",
+                f"non-main ref '{valid_sha}' for hero-light.png",
+            ),
+        )
+        for bad_url, needle in bad_cases:
+            with self.subTest(bad_url=bad_url), tempfile.TemporaryDirectory() as tmp:
+                root = _copy_repo(Path(tmp))
+                rd = root / "README.md"
+                rd.write_text(rd.read_text(encoding="utf-8") + f'\n<img src="{bad_url}" alt="bad">\n', encoding="utf-8")
+                errs = cba.check_repo(root)
+                self.assertTrue(any(needle in e for e in errs), (bad_url, errs))
+
 
 if __name__ == "__main__":
     unittest.main()
