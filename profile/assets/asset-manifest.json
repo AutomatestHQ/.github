@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "caliberSpec": "2.1",
   "bannedLegacyHexCount": 33,
-  "assetCount": 83,
+  "assetCount": 85,
   "assets": [
     {
       "path": "automatest-github-hero-banner.png",
@@ -512,6 +512,24 @@
       "type": "gif",
       "bytes": 1097108,
       "sha256": "2a2f30327515dae18962e08eec579d4318d51ebf0e9784542520b8b8e7c9e0cf",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/shaft/dashboard-dark.gif",
+      "type": "gif",
+      "bytes": 885706,
+      "sha256": "7d3c144fbc18f21dbfc77d6992df20b99c3b98695286731116cf748776a6b690",
+      "width": 960,
+      "height": 540,
+      "caliberV21Compliant": true
+    },
+    {
+      "path": "heroes/shaft/dashboard-light.gif",
+      "type": "gif",
+      "bytes": 751507,
+      "sha256": "36f404097c424714f8270b9c97e6eb19f79641915700c4f1124dd7a78ad722c7",
       "width": 960,
       "height": 540,
       "caliberV21Compliant": true
